@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -42,7 +40,6 @@ func (reqParams *certificateRequestParameters) String() string {
 	return strings.Join(parameters, "&")
 }
 
-// Submit implements the WebEnrollmentRequest interface
 func (wer *WebEnrollmentNewRequest) Submit() (WebEnrollmentResponse, error) {
 	response := WebEnrollmentResponse{
 		webenrollmentrequest: wer,
@@ -56,25 +53,27 @@ func (wer *WebEnrollmentNewRequest) Submit() (WebEnrollmentResponse, error) {
 	var respbody bytes.Buffer
 	respbody.ReadFrom(httpresponse.Body)
 
-	response.status = wer.parseSuccessStatus(respbody.Bytes())
+	parser := NewParser(respbody.Bytes())
+	response.status, _ = parser.ParseResponseStatus()
 
 	switch response.status {
 	case SUCCESS:
-		// parse certificate number
-		response.requestid = wer.parseSuccessRequestNumber(respbody.String())
-		// retrieve certificate
+		response.requestid, _ = parser.ParseRequestID()
 		response.certificatedata, err = wer.GetServer().GetCertificate(response.requestid)
 		if err != nil {
 			return WebEnrollmentResponse{}, err
 		}
 	case PENDING:
-		// parse certificate number
-		response.requestid = wer.parsePendingRequestNumber(respbody.String())
+		response.requestid, _ = parser.ParseRequestID()
 	case UNAUTHORIZED:
 		return WebEnrollmentResponse{}, errors.New("access is denied due to invalid credentials")
 	case DENIED:
 		return WebEnrollmentResponse{}, errors.New("request was denied")
 	case FAIL:
+		errorDetails, _ := parser.ParseErrorDetails()
+		if errorDetails != "" {
+			return WebEnrollmentResponse{}, fmt.Errorf("request failed: %s", errorDetails)
+		}
 		return WebEnrollmentResponse{}, errors.New("unknown error has occurred")
 	default:
 		return WebEnrollmentResponse{}, fmt.Errorf("the request failed and I don't know why\nresponse.status =  %d\nResponse body:%s", response.status, respbody.String())
@@ -105,44 +104,16 @@ func (wer WebEnrollmentNewRequest) postHTTPRequest() (*http.Response, error) {
 	return resp, nil
 }
 
-func (wer WebEnrollmentNewRequest) parseSuccessStatus(resp []byte) int {
-	var returndata int
-	issued := regexp.MustCompile("Certificate Issued")
-	pending := regexp.MustCompile("Your certificate request has been received.")
-	unauthorized := regexp.MustCompile("Unauthorized: Access is denied due to invalid credentials.")
-	denied := regexp.MustCompile("Your certificate request was denied.")
-
-	if issued.Match(resp) {
-		returndata = SUCCESS
-	} else if pending.Match(resp) {
-		returndata = PENDING
-	} else if unauthorized.Match(resp) {
-		returndata = UNAUTHORIZED
-	} else if denied.Match(resp) {
-		returndata = DENIED
-	} else {
-		returndata = FAIL
-	}
-
-	return returndata
-}
-
 func (wer WebEnrollmentNewRequest) stringifyCertificateRequest() string {
-	// CERT=$(cat foo.csr | tr -d '\n\r' | sed 's/+/%2B/g' | tr -s ' ' '+')
 	returndata := string(wer.csr)
-	re1 := regexp.MustCompile(`\r`)
-	re2 := regexp.MustCompile(`\n`)
-	re3 := regexp.MustCompile(`\+`)
-	re4 := regexp.MustCompile(` `)
-	returndata = re1.ReplaceAllString(returndata, "")
-	returndata = re2.ReplaceAllString(returndata, "")
-	returndata = re3.ReplaceAllString(returndata, "%2B")
-	returndata = re4.ReplaceAllString(returndata, "+")
+	returndata = strings.ReplaceAll(returndata, "\r", "")
+	returndata = strings.ReplaceAll(returndata, "\n", "")
+	returndata = strings.ReplaceAll(returndata, "+", "%2B")
+	returndata = strings.ReplaceAll(returndata, " ", "+")
 	return returndata
 }
 
 func (wer WebEnrollmentNewRequest) certAttributes() string {
-	// This function is wrong. It needs to take in to account user supplied certificate attributes.
 	return fmt.Sprintf("CertificateTemplate:%s", url.QueryEscape(wer.template))
 }
 
@@ -160,34 +131,4 @@ func (wer WebEnrollmentNewRequest) certificateRequestBody() io.Reader {
 	}
 
 	return strings.NewReader(thisReqParams.String())
-}
-
-func (wer WebEnrollmentNewRequest) parsePendingRequestNumber(response string) int {
-	re := regexp.MustCompile(`Your Request Id is (\d+).`)
-
-	match := re.FindStringSubmatch(response)
-	if len(match) != 2 {
-		// no match
-		return -1
-	}
-	returndata, err := strconv.Atoi(match[1])
-	if err != nil {
-		return -1
-	}
-	return returndata
-}
-
-func (wer WebEnrollmentNewRequest) parseSuccessRequestNumber(response string) int {
-	re := regexp.MustCompile(`certnew.cer\?ReqID=(\d+)&amp;Enc=b64`)
-
-	match := re.FindStringSubmatch(response)
-	if len(match) != 2 {
-		// no match
-		return -1
-	}
-	returndata, err := strconv.Atoi(match[1])
-	if err != nil {
-		return -1
-	}
-	return returndata
 }

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"regexp"
 	"strings"
 )
 
@@ -51,12 +50,12 @@ func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error)
 	var respbody bytes.Buffer
 	respbody.ReadFrom(httpresponse.Body)
 
-	response.status = wepr.parseSuccessStatus(respbody.Bytes())
+	parser := NewParser(respbody.Bytes())
+	response.status, _ = parser.ParseResponseStatus()
 
 	switch response.status {
 	case SUCCESS:
 		response.requestid = wepr.requestid
-		// retrieve certificate
 		response.certificatedata, err = wepr.GetServer().GetCertificate(response.requestid)
 		if err != nil {
 			return WebEnrollmentResponse{}, err
@@ -68,6 +67,10 @@ func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error)
 	case DENIED:
 		return WebEnrollmentResponse{}, errors.New("request was denied")
 	case FAIL:
+		errorDetails, _ := parser.ParseErrorDetails()
+		if errorDetails != "" {
+			return WebEnrollmentResponse{}, fmt.Errorf("request failed: %s", errorDetails)
+		}
 		return WebEnrollmentResponse{}, errors.New("unknown error has occurred")
 	default:
 		return WebEnrollmentResponse{}, fmt.Errorf("the request failed and I don't know why\nresponse.status =  %d\nResponse body:%s", response.status, respbody.String())
@@ -112,23 +115,4 @@ func (wepr WebEnrollmentPendingRequest) pendingRequestBody() io.Reader {
 	}
 
 	return strings.NewReader(thisReqParams.String())
-}
-
-func (wepr WebEnrollmentPendingRequest) parseSuccessStatus(resp []byte) int {
-	var returndata int
-	issued := regexp.MustCompile("The certificate you requested was issued to you")
-	pending := regexp.MustCompile("still pending")
-	unauthorized := regexp.MustCompile("Unauthorized: Access is denied due to invalid credentials.")
-
-	if issued.Match(resp) {
-		returndata = SUCCESS
-	} else if pending.Match(resp) {
-		returndata = PENDING
-	} else if unauthorized.Match(resp) {
-		returndata = UNAUTHORIZED
-	} else {
-		returndata = FAIL
-	}
-
-	return returndata
 }
