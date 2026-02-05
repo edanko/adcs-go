@@ -6,35 +6,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"reflect"
 	"strings"
 )
 
-type pendingRequestParameters struct {
-	Mode             string
-	TargetStoreFlags int
-	SaveCert         string
-	ReqID            int
-}
-
-func (reqParams *pendingRequestParameters) String() string {
-	reqParamsReflection := reflect.Indirect(reflect.ValueOf(reqParams))
-
-	var parameters []string
-	for i := 0; i < reqParamsReflection.NumField(); i++ {
-		parameters = append(parameters, fmt.Sprintf("%s=%s", reqParamsReflection.Type().Field(i).Name, reqParamsReflection.Field(i).Interface()))
-	}
-
-	return strings.Join(parameters, "&")
-}
-
-// WebEnrollmentPendingRequest is used to attempt to retrieve a pending request
 type WebEnrollmentPendingRequest struct {
 	webenrollmentserver *WebEnrollmentServer
 	requestid           int
 }
 
-// Submit implements the WebEnrollmentRequest interface
+func (wepr WebEnrollmentPendingRequest) pendingRequestBody() io.Reader {
+	params := NewPendingRequestParams(wepr.requestid)
+	return strings.NewReader(params.String())
+}
+
 func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error) {
 	response := WebEnrollmentResponse{
 		webenrollmentrequest: wepr,
@@ -79,13 +63,11 @@ func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error)
 	return response, nil
 }
 
-// GetServer retrueves a pointer to the current WebEnrollment server to satisfy the interface
 func (wepr *WebEnrollmentPendingRequest) GetServer() *WebEnrollmentServer {
 	return wepr.webenrollmentserver
 }
 
 func (wepr WebEnrollmentPendingRequest) postHTTPRequest() (*http.Response, error) {
-
 	client := wepr.webenrollmentserver.NewClient()
 
 	postbody := wepr.pendingRequestBody()
@@ -99,20 +81,4 @@ func (wepr WebEnrollmentPendingRequest) postHTTPRequest() (*http.Response, error
 	}
 
 	return resp, nil
-}
-
-func (wepr WebEnrollmentPendingRequest) pendingRequestBody() io.Reader {
-	// 		Mode	chkpnd
-	// 		ReqID	339
-	// 		SaveCert	yes
-	// 		TargetStoreFlags	0
-
-	thisReqParams := pendingRequestParameters{
-		Mode:             "chkpnd",
-		TargetStoreFlags: 0,
-		SaveCert:         "yes",
-		ReqID:            wepr.requestid,
-	}
-
-	return strings.NewReader(thisReqParams.String())
 }
