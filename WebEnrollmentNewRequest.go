@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -142,7 +143,7 @@ func (wer WebEnrollmentNewRequest) stringifyCertificateRequest() string {
 
 func (wer WebEnrollmentNewRequest) certAttributes() string {
 	// This function is wrong. It needs to take in to account user supplied certificate attributes.
-	return fmt.Sprintf("CertificateTemplate:%s", wer.template)
+	return fmt.Sprintf("CertificateTemplate:%s", url.QueryEscape(wer.template))
 }
 
 func (wer WebEnrollmentNewRequest) certificateRequestBody() io.Reader {
