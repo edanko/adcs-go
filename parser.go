@@ -128,3 +128,36 @@ func (p *Parser) ParseErrorDetails() (string, error) {
 
 	return "", errors.New("error details not found")
 }
+
+type TemplateInfo struct {
+	RealName        string
+	DisplayName     string
+	KeySpec         string
+	KeyFlags        string
+	EnrollmentFlags string
+	PrivateKeyFlags string
+	SubjectFlags    string
+	RASignature     string
+}
+
+func (p *Parser) ParseTemplates() ([]string, error) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(p.html)))
+	if err != nil {
+		return nil, err
+	}
+
+	var templates []string
+
+	doc.Find("select#lbCertTemplateID option").Each(func(i int, s *goquery.Selection) {
+		value, exists := s.Attr("value")
+		if exists && value != "X" {
+			templates = append(templates, value)
+		}
+	})
+
+	if len(templates) == 0 {
+		return nil, errors.New("no templates found")
+	}
+
+	return templates, nil
+}

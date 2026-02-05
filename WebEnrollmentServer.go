@@ -78,6 +78,10 @@ func (wes WebEnrollmentServer) newCRLURL() string {
 	return fmt.Sprintf("%s/certcrl.crl", wes.URL)
 }
 
+func (wes WebEnrollmentServer) newTemplatePageURL() string {
+	return fmt.Sprintf("%s/certrqxt.asp", wes.URL)
+}
+
 func (wes *WebEnrollmentServer) NewClient() *http.Client {
 	transport := &http.Transport{
 		TLSNextProto: map[string]func(authority string, c *tls.Conn) http.RoundTripper{},
@@ -234,4 +238,33 @@ func (wes *WebEnrollmentServer) GetCertificateChain(requestid int) ([]byte, erro
 
 func (wes *WebEnrollmentServer) GetCRL() ([]byte, error) {
 	return wes.getCRL()
+}
+
+func (wes *WebEnrollmentServer) ListTemplates() ([]string, error) {
+	client := wes.NewClient()
+
+	url := wes.newTemplatePageURL()
+
+	req, _ := http.NewRequest("GET", url, nil)
+	req.SetBasicAuth(wes.Username, wes.Password)
+	resp, err := client.Do(req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, errors.New("unable to request template page")
+	}
+
+	buf := new(bytes.Buffer)
+	buf.ReadFrom(resp.Body)
+
+	parser := NewParser(buf.Bytes())
+	templates, err := parser.ParseTemplates()
+	if err != nil {
+		return nil, err
+	}
+
+	return templates, nil
 }
