@@ -65,11 +65,19 @@ func (wes *WebEnrollmentServer) CheckPendingRequest(requestid int) (WebEnrollmen
 func (wes WebEnrollmentServer) newCertificateRequestURL() string {
 	return fmt.Sprintf("%s/certfnsh.asp", wes.URL)
 }
+
 func (wes WebEnrollmentServer) newCertificateResponseURL() string {
 	return fmt.Sprintf("%s/certnew.cer", wes.URL)
 }
 
-// NewClient builds an http client object for ntlm authentication
+func (wes WebEnrollmentServer) newCertificateChainURL() string {
+	return fmt.Sprintf("%s/certnew.p7b", wes.URL)
+}
+
+func (wes WebEnrollmentServer) newCRLURL() string {
+	return fmt.Sprintf("%s/certcrl.crl", wes.URL)
+}
+
 func (wes *WebEnrollmentServer) NewClient() *http.Client {
 	transport := &http.Transport{
 		TLSNextProto: map[string]func(authority string, c *tls.Conn) http.RoundTripper{},
@@ -166,12 +174,64 @@ func (wes *WebEnrollmentServer) getCertificate(requestid string) ([]byte, error)
 	return buf.Bytes(), nil
 }
 
-// GetCertificate will retrieve the specified ID certificate from the server
+func (wes *WebEnrollmentServer) getCertificateChain(requestid string) ([]byte, error) {
+	client := wes.NewClient()
+
+	url := fmt.Sprintf("%s?ReqID=%s&Enc=b64", wes.newCertificateChainURL(), requestid)
+
+	req, _ := http.NewRequest("GET", url, nil)
+	req.SetBasicAuth(wes.Username, wes.Password)
+	resp, err := client.Do(req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, errors.New("unable to request certificate chain")
+	}
+
+	buf := new(bytes.Buffer)
+	buf.ReadFrom(resp.Body)
+
+	return buf.Bytes(), nil
+}
+
+func (wes *WebEnrollmentServer) getCRL() ([]byte, error) {
+	client := wes.NewClient()
+
+	url := wes.newCRLURL()
+
+	req, _ := http.NewRequest("GET", url, nil)
+	req.SetBasicAuth(wes.Username, wes.Password)
+	resp, err := client.Do(req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, errors.New("unable to request CRL")
+	}
+
+	buf := new(bytes.Buffer)
+	buf.ReadFrom(resp.Body)
+
+	return buf.Bytes(), nil
+}
+
 func (wes *WebEnrollmentServer) GetCertificate(requestid int) ([]byte, error) {
 	return wes.getCertificate(strconv.Itoa(requestid))
 }
 
-// GetCACertificate will retrieve the CA certificate from the server
 func (wes *WebEnrollmentServer) GetCACertificate() ([]byte, error) {
 	return wes.getCertificate("CACert")
+}
+
+func (wes *WebEnrollmentServer) GetCertificateChain(requestid int) ([]byte, error) {
+	return wes.getCertificateChain(strconv.Itoa(requestid))
+}
+
+func (wes *WebEnrollmentServer) GetCRL() ([]byte, error) {
+	return wes.getCRL()
 }
