@@ -89,7 +89,7 @@ func (wer *WebEnrollmentNewRequest) GetServer() *WebEnrollmentServer {
 
 func (wer WebEnrollmentNewRequest) postHTTPRequest() (*http.Response, error) {
 
-	client := NewClient()
+	client := wer.webenrollmentserver.NewClient()
 
 	postbody := wer.certificateRequestBody()
 	req, _ := http.NewRequest("POST", wer.webenrollmentserver.newCertificateRequestURL(), postbody)

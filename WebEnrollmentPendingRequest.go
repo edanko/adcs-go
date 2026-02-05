@@ -83,7 +83,7 @@ func (wepr *WebEnrollmentPendingRequest) GetServer() *WebEnrollmentServer {
 
 func (wepr WebEnrollmentPendingRequest) postHTTPRequest() (*http.Response, error) {
 
-	client := NewClient()
+	client := wepr.webenrollmentserver.NewClient()
 
 	postbody := wepr.pendingRequestBody()
 	req, _ := http.NewRequest("POST", wepr.webenrollmentserver.newCertificateRequestURL(), postbody)

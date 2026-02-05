@@ -3,19 +3,35 @@ package adcs
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
+	"time"
 
 	ntlmssp "github.com/Azure/go-ntlmssp"
 )
 
 // WebEnrollmentServer structure defines the ADCS web enrollment server
 type WebEnrollmentServer struct {
-	URL      string
-	Username string
-	Password string
+	URL                 string
+	Username            string
+	Password            string
+	Timeout             time.Duration
+	InsecureSkipVerify  bool
+	RootCertificateFile string
+	rootCertPool        *x509.CertPool
+}
+
+func NewWebEnrollmentServer(url, username, password string) *WebEnrollmentServer {
+	return &WebEnrollmentServer{
+		URL:      url,
+		Username: username,
+		Password: password,
+		Timeout:  30 * time.Second,
+	}
 }
 
 // SubmitNewRequest will submit the WebEnrollment reqest and populate the object with the response
@@ -54,6 +70,41 @@ func (wes WebEnrollmentServer) newCertificateResponseURL() string {
 }
 
 // NewClient builds an http client object for ntlm authentication
+func (wes *WebEnrollmentServer) NewClient() *http.Client {
+	transport := &http.Transport{
+		TLSNextProto: map[string]func(authority string, c *tls.Conn) http.RoundTripper{},
+	}
+
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: wes.InsecureSkipVerify,
+	}
+
+	if wes.RootCertificateFile != "" {
+		if wes.rootCertPool == nil {
+			certPool, err := wes.loadRootCertificates()
+			if err == nil {
+				tlsConfig.RootCAs = certPool
+			}
+		} else {
+			tlsConfig.RootCAs = wes.rootCertPool
+		}
+	}
+
+	transport.TLSClientConfig = tlsConfig
+
+	client := &http.Client{
+		Transport: ntlmssp.Negotiator{
+			RoundTripper: transport,
+		},
+	}
+
+	if wes.Timeout > 0 {
+		client.Timeout = wes.Timeout
+	}
+
+	return client
+}
+
 func NewClient() *http.Client {
 	return &http.Client{
 		Transport: ntlmssp.Negotiator{
@@ -64,9 +115,36 @@ func NewClient() *http.Client {
 	}
 }
 
-// getCertificate will retrieve the specified certificate from the server
+func (wes *WebEnrollmentServer) loadRootCertificates() (*x509.CertPool, error) {
+	certPool := x509.NewCertPool()
+
+	if wes.RootCertificateFile != "" {
+		certData, err := os.ReadFile(wes.RootCertificateFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read root certificate file: %w", err)
+		}
+
+		if !certPool.AppendCertsFromPEM(certData) {
+			return nil, errors.New("failed to append root certificate to pool")
+		}
+	}
+
+	return certPool, nil
+}
+
+func (wes *WebEnrollmentServer) LoadRootCertificate(certData []byte) error {
+	certPool := x509.NewCertPool()
+
+	if !certPool.AppendCertsFromPEM(certData) {
+		return errors.New("failed to append root certificate to pool")
+	}
+
+	wes.rootCertPool = certPool
+	return nil
+}
+
 func (wes *WebEnrollmentServer) getCertificate(requestid string) ([]byte, error) {
-	client := NewClient()
+	client := wes.NewClient()
 
 	url := fmt.Sprintf("%s?ReqID=%s&Enc=b64", wes.newCertificateResponseURL(), requestid)
 
