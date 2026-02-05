@@ -50,11 +50,20 @@ type PendingRequestParams struct {
 }
 
 func (p *PendingRequestParams) String() string {
-	pReflection := reflect.Indirect(reflect.ValueOf(p))
+	pReflection := reflect.ValueOf(*p)
 
 	var parameters []string
 	for i := 0; i < pReflection.NumField(); i++ {
-		parameters = append(parameters, fmt.Sprintf("%s=%s", pReflection.Type().Field(i).Name, pReflection.Field(i).Interface()))
+		fieldName := pReflection.Type().Field(i).Name
+		fieldValue := pReflection.Field(i).Interface()
+
+		var formattedValue string
+		if fieldName == "ReqID" {
+			formattedValue = fmt.Sprintf("%d", fieldValue)
+		} else {
+			formattedValue = fmt.Sprintf("%s", fieldValue)
+		}
+		parameters = append(parameters, fmt.Sprintf("%s=%s", fieldName, formattedValue))
 	}
 
 	return strings.Join(parameters, "&")
