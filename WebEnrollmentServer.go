@@ -2,6 +2,7 @@ package adcs
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -35,13 +36,13 @@ func NewWebEnrollmentServer(url, username, password string) *WebEnrollmentServer
 }
 
 // SubmitNewRequest will submit the WebEnrollment reqest and populate the object with the response
-func (wes *WebEnrollmentServer) SubmitNewRequest(incsr []byte, template string) (WebEnrollmentResponse, error) {
+func (wes *WebEnrollmentServer) SubmitNewRequest(ctx context.Context, incsr []byte, template string) (WebEnrollmentResponse, error) {
 	wer := WebEnrollmentNewRequest{
 		webenrollmentserver: wes,
 		csr:                 incsr,
 		template:            template,
 	}
-	response, err := wer.Submit()
+	response, err := wer.Submit(ctx)
 	if err != nil {
 		return WebEnrollmentResponse{}, err
 	}
@@ -50,12 +51,12 @@ func (wes *WebEnrollmentServer) SubmitNewRequest(incsr []byte, template string) 
 }
 
 // CheckPendingRequest will check to see if the request has been completed or not.
-func (wes *WebEnrollmentServer) CheckPendingRequest(requestid int) (WebEnrollmentResponse, error) {
+func (wes *WebEnrollmentServer) CheckPendingRequest(ctx context.Context, requestid int) (WebEnrollmentResponse, error) {
 	wer := WebEnrollmentPendingRequest{
 		webenrollmentserver: wes,
 		requestid:           requestid,
 	}
-	response, err := wer.Submit()
+	response, err := wer.Submit(ctx)
 	if err != nil {
 		return WebEnrollmentResponse{}, err
 	}
@@ -155,12 +156,12 @@ func (wes *WebEnrollmentServer) LoadRootCertificate(certData []byte) error {
 	return nil
 }
 
-func (wes *WebEnrollmentServer) getCertificate(requestid string) ([]byte, error) {
+func (wes *WebEnrollmentServer) getCertificate(ctx context.Context, requestid string) ([]byte, error) {
 	client := wes.NewClient()
 
 	url := fmt.Sprintf("%s?ReqID=%s&Enc=b64", wes.newCertificateResponseURL(), requestid)
 
-	req, _ := http.NewRequest("GET", url, nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.SetBasicAuth(wes.Username, wes.Password)
 	resp, err := client.Do(req)
 
@@ -178,12 +179,12 @@ func (wes *WebEnrollmentServer) getCertificate(requestid string) ([]byte, error)
 	return buf.Bytes(), nil
 }
 
-func (wes *WebEnrollmentServer) getCertificateChain(requestid string) ([]byte, error) {
+func (wes *WebEnrollmentServer) getCertificateChain(ctx context.Context, requestid string) ([]byte, error) {
 	client := wes.NewClient()
 
 	url := fmt.Sprintf("%s?ReqID=%s&Enc=b64", wes.newCertificateChainURL(), requestid)
 
-	req, _ := http.NewRequest("GET", url, nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.SetBasicAuth(wes.Username, wes.Password)
 	resp, err := client.Do(req)
 
@@ -201,12 +202,12 @@ func (wes *WebEnrollmentServer) getCertificateChain(requestid string) ([]byte, e
 	return buf.Bytes(), nil
 }
 
-func (wes *WebEnrollmentServer) getCRL() ([]byte, error) {
+func (wes *WebEnrollmentServer) getCRL(ctx context.Context) ([]byte, error) {
 	client := wes.NewClient()
 
 	url := wes.newCRLURL()
 
-	req, _ := http.NewRequest("GET", url, nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.SetBasicAuth(wes.Username, wes.Password)
 	resp, err := client.Do(req)
 
@@ -224,28 +225,28 @@ func (wes *WebEnrollmentServer) getCRL() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (wes *WebEnrollmentServer) GetCertificate(requestid int) ([]byte, error) {
-	return wes.getCertificate(strconv.Itoa(requestid))
+func (wes *WebEnrollmentServer) GetCertificate(ctx context.Context, requestid int) ([]byte, error) {
+	return wes.getCertificate(ctx, strconv.Itoa(requestid))
 }
 
-func (wes *WebEnrollmentServer) GetCACertificate() ([]byte, error) {
-	return wes.getCertificate("CACert")
+func (wes *WebEnrollmentServer) GetCACertificate(ctx context.Context) ([]byte, error) {
+	return wes.getCertificate(ctx, "CACert")
 }
 
-func (wes *WebEnrollmentServer) GetCertificateChain(requestid int) ([]byte, error) {
-	return wes.getCertificateChain(strconv.Itoa(requestid))
+func (wes *WebEnrollmentServer) GetCertificateChain(ctx context.Context, requestid int) ([]byte, error) {
+	return wes.getCertificateChain(ctx, strconv.Itoa(requestid))
 }
 
-func (wes *WebEnrollmentServer) GetCRL() ([]byte, error) {
-	return wes.getCRL()
+func (wes *WebEnrollmentServer) GetCRL(ctx context.Context) ([]byte, error) {
+	return wes.getCRL(ctx)
 }
 
-func (wes *WebEnrollmentServer) ListTemplates() ([]string, error) {
+func (wes *WebEnrollmentServer) ListTemplates(ctx context.Context) ([]string, error) {
 	client := wes.NewClient()
 
 	url := wes.newTemplatePageURL()
 
-	req, _ := http.NewRequest("GET", url, nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.SetBasicAuth(wes.Username, wes.Password)
 	resp, err := client.Do(req)
 

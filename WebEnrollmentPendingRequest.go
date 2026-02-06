@@ -2,6 +2,7 @@ package adcs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,14 +20,14 @@ func (wepr WebEnrollmentPendingRequest) pendingRequestBody() io.Reader {
 	return strings.NewReader(params.String())
 }
 
-func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error) {
+func (wepr *WebEnrollmentPendingRequest) Submit(ctx context.Context) (WebEnrollmentResponse, error) {
 	response := WebEnrollmentResponse{
 		webenrollmentrequest: wepr,
 		requestid:            wepr.requestid,
 		status:               PENDING,
 	}
 
-	httpresponse, err := wepr.postHTTPRequest()
+	httpresponse, err := wepr.postHTTPRequest(ctx)
 	if err != nil {
 		return WebEnrollmentResponse{}, err
 	}
@@ -40,7 +41,7 @@ func (wepr *WebEnrollmentPendingRequest) Submit() (WebEnrollmentResponse, error)
 	switch response.status {
 	case SUCCESS:
 		response.requestid = wepr.requestid
-		response.certificatedata, err = wepr.GetServer().GetCertificate(response.requestid)
+		response.certificatedata, err = wepr.GetServer().GetCertificate(ctx, response.requestid)
 		if err != nil {
 			return WebEnrollmentResponse{}, err
 		}
@@ -67,11 +68,11 @@ func (wepr *WebEnrollmentPendingRequest) GetServer() *WebEnrollmentServer {
 	return wepr.webenrollmentserver
 }
 
-func (wepr WebEnrollmentPendingRequest) postHTTPRequest() (*http.Response, error) {
+func (wepr WebEnrollmentPendingRequest) postHTTPRequest(ctx context.Context) (*http.Response, error) {
 	client := wepr.webenrollmentserver.NewClient()
 
 	postbody := wepr.pendingRequestBody()
-	req, _ := http.NewRequest("POST", wepr.webenrollmentserver.newCertificateRequestURL(), postbody)
+	req, _ := http.NewRequestWithContext(ctx, "POST", wepr.webenrollmentserver.newCertificateRequestURL(), postbody)
 	req.SetBasicAuth(wepr.webenrollmentserver.Username, wepr.webenrollmentserver.Password)
 	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := client.Do(req)

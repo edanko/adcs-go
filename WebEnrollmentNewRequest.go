@@ -2,6 +2,7 @@ package adcs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,12 +31,12 @@ func (wer WebEnrollmentNewRequest) certificateRequestBody() io.Reader {
 	return strings.NewReader(params.String())
 }
 
-func (wer *WebEnrollmentNewRequest) Submit() (WebEnrollmentResponse, error) {
+func (wer *WebEnrollmentNewRequest) Submit(ctx context.Context) (WebEnrollmentResponse, error) {
 	response := WebEnrollmentResponse{
 		webenrollmentrequest: wer,
 	}
 
-	httpresponse, err := wer.postHTTPRequest()
+	httpresponse, err := wer.postHTTPRequest(ctx)
 	if err != nil {
 		return WebEnrollmentResponse{}, err
 	}
@@ -49,7 +50,7 @@ func (wer *WebEnrollmentNewRequest) Submit() (WebEnrollmentResponse, error) {
 	switch response.status {
 	case SUCCESS:
 		response.requestid, _ = parser.ParseRequestID()
-		response.certificatedata, err = wer.GetServer().GetCertificate(response.requestid)
+		response.certificatedata, err = wer.GetServer().GetCertificate(ctx, response.requestid)
 		if err != nil {
 			return WebEnrollmentResponse{}, err
 		}
@@ -76,11 +77,11 @@ func (wer *WebEnrollmentNewRequest) GetServer() *WebEnrollmentServer {
 	return wer.webenrollmentserver
 }
 
-func (wer WebEnrollmentNewRequest) postHTTPRequest() (*http.Response, error) {
+func (wer WebEnrollmentNewRequest) postHTTPRequest(ctx context.Context) (*http.Response, error) {
 	client := wer.webenrollmentserver.NewClient()
 
 	postbody := wer.certificateRequestBody()
-	req, _ := http.NewRequest("POST", wer.webenrollmentserver.newCertificateRequestURL(), postbody)
+	req, _ := http.NewRequestWithContext(ctx, "POST", wer.webenrollmentserver.newCertificateRequestURL(), postbody)
 	req.SetBasicAuth(wer.webenrollmentserver.Username, wer.webenrollmentserver.Password)
 	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := client.Do(req)

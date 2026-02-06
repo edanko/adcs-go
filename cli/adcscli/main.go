@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -131,7 +132,9 @@ func main() {
 			Password: *opt.password,
 		}
 
-		response, err := wes.CheckPendingRequest(*opt.requestid)
+		ctx := context.Background()
+
+		response, err := wes.CheckPendingRequest(ctx, *opt.requestid)
 		if err != nil {
 			fmt.Println(err)
 			os.Exit(EXIT_PENDING)
@@ -174,6 +177,8 @@ func main() {
 			Password: *opt.password,
 		}
 
+		ctx := context.Background()
+
 		var csr []byte
 		if isFlagSet("csr") {
 			var err error
@@ -198,7 +203,7 @@ func main() {
 			os.Exit(EXIT_FAIL)
 		}
 
-		response, err := wes.SubmitNewRequest(csr, *opt.template)
+		response, err := wes.SubmitNewRequest(ctx, csr, *opt.template)
 		if err != nil {
 			fmt.Println(err)
 			os.Exit(EXIT_PENDING)
