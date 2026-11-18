@@ -1,0 +1,14 @@
+# CodeQL analysis configuration.
+#
+# Queries are widened beyond the default suite: security-extended trades some
+# precision for more coverage, which suits a network-facing client where a
+# missed taint path (CSR, HTTP response, certificate bytes) is worse than a
+# false positive that a reviewer dismisses.
+queries:
+  - uses: security-extended
+
+# Documentation cannot contain executable Go. Keeping it out of the database
+# makes the analysis smaller and the run faster.
+paths-ignore:
+  - "docs/**"
+  - "**/*.md"

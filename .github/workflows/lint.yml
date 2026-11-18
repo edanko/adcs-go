@@ -1,0 +1,50 @@
+# Static analysis: golangci-lint with the repository's own .golangci.yml.
+#
+# The linter set is deliberately wide (see .golangci.yml): this module deals with
+# HTTP clients, TLS and certificate handling, so the correctness and
+# resource-leak linters earn their keep. Keeping the configuration in the repo
+# means a contributor sees exactly what CI sees by running `make lint`.
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Lint is fast; cancelling a superseded pull-request run is free feedback.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # The linter must run with the toolchain the module declares, or the
+          # modernize/exptostd style linters judge the code against the wrong
+          # language version.
+          go-version-file: go.mod
+          cache: true
+
+      # golangci-lint-action v9 is the action major that ships golangci-lint v2
+      # support; the version below is the v2 release the config is written for.
+      # v2 reads the `version: "2"` schema from .golangci.yml, and reports
+      # formatter (gofumpt/goimports) differences as issues too.
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          args: --timeout=5m

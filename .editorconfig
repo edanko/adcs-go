@@ -1,0 +1,32 @@
+# EditorConfig: https://editorconfig.org
+#
+# Only the settings that are not universal are spelled out; everything inherits
+# the [*] block so a contributor's editor cannot introduce mixed indentation or
+# trailing whitespace into a formatted repository.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 2
+trim_trailing_whitespace = true
+
+# Go uses tabs; gofmt controls the visual width.
+[*.go]
+indent_style = tab
+tab_width = 4
+
+[*.{yml,yaml,json,md}]
+indent_style = space
+indent_size = 2
+
+# Markdown uses two trailing spaces for hard line breaks.
+[*.md]
+trim_trailing_whitespace = false
+
+# Makefile recipes require tabs.
+[Makefile]
+indent_style = tab
+tab_width = 4

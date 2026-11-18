@@ -1,0 +1,152 @@
+# golangci-lint v2 configuration.
+#
+# The set is chosen for a network-facing TLS client: correctness and
+# resource-leak linters (bodyclose, noctx, containedctx, errorlint) matter more
+# here than volume, and the style linters keep the public API consistent with
+# the godoc rules in the design.
+version: "2"
+
+run:
+  # Read the timeout used in CI here as well, so a local `make lint` cannot
+  # fail where the pipeline succeeds.
+  timeout: 5m
+  tests: true
+
+issues:
+  # Report everything: the total is small enough to be actionable, and a
+  # truncated list hides the pattern behind the first few hits.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: none
+  enable:
+    # Correctness
+    - govet
+    - staticcheck
+    - unused
+    - errcheck
+    - errorlint
+    - nilerr
+    - forcetypeassert
+    - copyloopvar
+    - durationcheck
+    - reassign
+    - wastedassign
+    - ineffassign
+    # Style
+    - gocritic
+    - revive
+    - godot
+    - misspell
+    - dupword
+    - predeclared
+    - errname
+    - asciicheck
+    - whitespace
+    # Complexity
+    - gocyclo
+    - nestif
+    - funlen
+    # Performance
+    - perfsprint
+    - unconvert
+    - goconst
+    # Security and resources
+    - gosec
+    - bidichk
+    - bodyclose
+    - noctx
+    - containedctx
+    - fatcontext
+    # Modernization and meta
+    - modernize
+    - exptostd
+    - intrange
+    - usestdlibvars
+    - nolintlint
+
+  settings:
+    errcheck:
+      # An unchecked type assertion panics; make it a lint error rather than
+      # relying on review.
+      check-type-assertions: true
+    funlen:
+      # HTTP request/response plumbing legitimately runs long; 90 lines is the
+      # level at which a function has stopped being one idea.
+      lines: 90
+      statements: 60
+    goconst:
+      min-len: 3
+      min-occurrences: 4
+    gocyclo:
+      min-complexity: 16
+    nestif:
+      # ADCS classifies pages by ordered markers, which is inherently nested;
+      # catch it before it becomes a parser nobody can follow.
+      min-complexity: 5
+    nolintlint:
+      # A suppression without a linter and a reason is a bug in waiting.
+      require-explanation: true
+      require-specific: true
+    revive:
+      # Only the rules that fight real defects or protect the public API:
+      # every exported identifier in this module is part of a documented API.
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: indent-error-flow
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+
+  exclusions:
+    # Generated code is not ours to style; keep the default leniency.
+    generated: lax
+    rules:
+      # Tests may build long table-driven bodies and repeat fixture literals.
+      - path: _test\.go
+        linters:
+          - funlen
+          - goconst
+          - gocyclo
+          - dupl
+          - errcheck
+      # The integration test is compiled only with the integration tag, so the
+      # unused-parameter and unused checks cannot see its callers.
+      - path: integration_test\.go
+        linters:
+          - unparam
+    paths:
+      - vendor$
+      - third_party$
+      - examples$
+
+formatters:
+  enable:
+    # gofumpt is a strict superset of gofmt; running both formatters here means
+    # CI rejects a file that `make fmt` would have rewritten.
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

@@ -1,0 +1,113 @@
+# Continuous integration: tidy check, vet, build, race tests and the coverage
+# gate.
+#
+# The module is a library (github.com/edanko/adcs-go, package adcs) plus one small
+# command (./cli/adcscli). The coverage floor is applied to the library package
+# alone: the command is a thin flag-parsing wrapper over the same code, so
+# counting it would lift the percentage without proving anything.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # Manual runs are useful for a branch that has not been proposed as a PR yet.
+  workflow_dispatch:
+
+# Least privilege: the workflow reads the repository and uploads artifacts via
+# the runner-local artifact service, which needs no repository permission.
+permissions:
+  contents: read
+
+# A newer push supersedes the run in flight for the same ref. Pull requests are
+# cancelled (feedback on stale code is worthless); main runs are allowed to
+# finish so the post-merge history stays complete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      # One toolchain failing must not hide the result on the other.
+      fail-fast: false
+      matrix:
+        # 1.27 is the floor declared in go.mod. "stable" is the canary: it tells
+        # us early when a newer toolchain starts warning about this code, which
+        # matters because the floor is a deliberate API decision, not an
+        # accident.
+        go-version: ["1.27", "stable"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+
+      # go.mod and go.sum are both committed, so a dependency change that was
+      # not tidied fails here instead of in a reviewer's checkout. Renovate runs
+      # `go mod tidy` after every update (gomodTidy), so it never trips this.
+      - name: Check go.mod and go.sum are tidy
+        run: go mod tidy && git diff --exit-code -- go.mod go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      # The live-CA integration test is manual (it needs a real ADCS server and
+      # credentials), so CI never runs it. Without this step its file would be
+      # invisible to the compiler and the race detector until someone remembered
+      # to execute it; vet type-checks it under the build tag for free.
+      - name: Vet with the integration build tag
+        run: go vet -tags=integration ./...
+
+      - name: Build
+        run: go build ./...
+
+      # Building the command proves the exported library API is actually usable
+      # from a main package and that the CLI still links. It is deliberately not
+      # executed: flag behaviour is covered by the CLI unit tests, and a smoke
+      # run here would duplicate them at a higher cost.
+      - name: CLI build smoke test
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/adcscli" ./cli/adcscli
+          test -x "$RUNNER_TEMP/adcscli"
+
+      # -race is mandatory: the client is documented as safe for concurrent use,
+      # and only the race detector can prove it. -shuffle=on catches tests that
+      # only pass because of their declaration order.
+      - name: Test (race detector, shuffled order, coverage)
+        run: go test -race -shuffle=on -covermode=atomic -coverprofile=coverage.out ./...
+
+      # Re-run the library package alone so the gate measures exactly one
+      # package: `./...` mixes the command into the profile and makes the number
+      # depend on unrelated files.
+      - name: Check library coverage floor
+        if: matrix.go-version == '1.27'
+        env:
+          COVERAGE_FLOOR: "90"
+        run: |
+          go test -covermode=atomic -coverprofile=coverage-lib.out .
+          total=$(go tool cover -func=coverage-lib.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "library package coverage: ${total}% (floor: ${COVERAGE_FLOOR}%)"
+          awk -v total="${total}" -v floor="${COVERAGE_FLOOR}" \
+            'BEGIN { if (total + 0 < floor + 0) { printf "::error::library coverage %s%% is below the %s%% floor\n", total, floor; exit 1 } }'
+
+      # Keep the profiles around for inspection; `if: always()` means a failing
+      # coverage gate still leaves the evidence behind.
+      - name: Upload coverage profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.go-version }}
+          path: |
+            coverage.out
+            coverage-lib.out
+          if-no-files-found: warn
+          retention-days: 14

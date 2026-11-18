@@ -1,0 +1,158 @@
+# Security scanning: known vulnerabilities, Go-specific SAST, and CodeQL.
+#
+# Three tools are kept because they answer different questions:
+#   govulncheck - is a known CVE reachable through code this module calls?
+#   gosec       - does our own code do something unsafe (weak crypto, unchecked
+#                 file paths, unhandled errors)?
+#   CodeQL      - interprocedural data-flow questions (taint from network input
+#                 to a sink) that the other two do not model.
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege by default; only the jobs that write into the Security tab
+# escalate, and only for themselves.
+permissions:
+  contents: read
+
+# Code scanning is free on public repositories but needs GitHub Advanced
+# Security on private ones. The scanners themselves run either way; only the
+# SARIF upload and the CodeQL analysis depend on the feature. Set the repository
+# variable ENABLE_CODE_SCANNING=true to run them on a private repository that has
+# it.
+#
+# Fork pull requests get a read-only GITHUB_TOKEN, so they can never write SARIF:
+# the CodeQL job and the gosec upload are skipped there instead of failing on a
+# permission error.
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The action checks the repository out itself (repo-checkout: true) and
+      # installs the requested Go toolchain, so no setup steps are needed.
+      - name: Run govulncheck
+        uses: golang/govulncheck-action@v1
+        with:
+          # Match the go.mod floor: a vulnerability that only exists when much
+          # newer standard-library APIs are used is not this module's problem.
+          go-version-input: "1.27"
+          go-package: ./...
+          output-format: text
+
+  gosec:
+    name: gosec
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # gosec loads and type-checks the package graph itself, so it runs the
+      # toolchain declared in go.mod. The runner image's preinstalled Go is not
+      # guaranteed to be new enough for a `go 1.27` module, and a version error
+      # here would look like a scan failure.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # -no-fail keeps the job green so the SARIF always uploads; findings are
+      # triaged in the Security tab instead of blocking merges. That trade is
+      # only acceptable because the next two steps guarantee a finding is never
+      # silently invisible: either it uploads, or the job fails.
+      - name: Run gosec
+        uses: securego/gosec@v2.30.0
+        with:
+          args: "-no-fail -fmt sarif -out gosec.sarif ./..."
+
+      - name: Upload gosec SARIF
+        if: >-
+          (github.event.repository.private == false ||
+          vars.ENABLE_CODE_SCANNING == 'true') &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: gosec.sarif
+
+      # When there is no Security tab to upload to, the SARIF is the only copy
+      # of the findings: print them and fail, so they cannot rot in a log file.
+      - name: Fail on findings that could not be uploaded
+        if: >-
+          github.event.repository.private &&
+          vars.ENABLE_CODE_SCANNING != 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("gosec.sarif", encoding="utf-8") as handle:
+              runs = json.load(handle).get("runs", [])
+
+          findings = [r for run in runs for r in run.get("results", [])]
+          for finding in findings:
+              rule = finding.get("ruleId", "unknown")
+              message = finding.get("message", {}).get("text", "")
+              location = ""
+              for place in finding.get("locations", []):
+                  physical = place.get("physicalLocation", {})
+                  uri = physical.get("artifactLocation", {}).get("uri", "")
+                  line = physical.get("region", {}).get("startLine", 0)
+                  location = f"{uri}:{line}"
+              print(f"{location}: {rule}: {message}")
+
+          if findings:
+              sys.exit(f"gosec reported {len(findings)} finding(s) that cannot be uploaded")
+          PY
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    # CodeQL needs code scanning enabled, plus a token with security-events:
+    # write, which pull requests from forks do not have.
+    if: >-
+      (github.event.repository.private == false ||
+      vars.ENABLE_CODE_SCANNING == 'true') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The Go autobuilder needs a toolchain that satisfies the module's `go`
+      # directive; installing it explicitly keeps the build deterministic
+      # instead of relying on whatever the runner image ships.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: go
+          config-file: .github/codeql/codeql-config.yml
+
+      # Autobuild is enough for a plain go build; no custom build steps are
+      # needed, and letting CodeQL own the build keeps its database consistent.
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v4
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4

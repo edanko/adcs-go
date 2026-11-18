@@ -1,0 +1,134 @@
+# GoReleaser v2: build the CLI for every OS/ARCH the old tools/buildall.sh
+# covered and still supported by the Go 1.27 toolchain, then publish archives,
+# a checksum file and a grouped changelog.
+#
+# The module is also a library, so this release is not how Go consumers get the
+# code - they use `go get github.com/edanko/adcs-go@vX.Y.Z`. The binary is for
+# people who want adcscli without a toolchain.
+version: 2
+
+# Fixed so asset names do not depend on the checkout directory name.
+project_name: adcs-go
+
+builds:
+  - id: adcscli
+    main: ./cli/adcscli
+    # Archive contents and release assets then agree on one name.
+    binary: adcscli
+    # Static linking: the result must run on a minimal container without a
+    # libc, and every advertised platform must behave the same way.
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      # -s -w drop the symbol and DWARF tables; -trimpath plus these make the
+      # binary reproducible from the same source.
+      - -s
+      - -w
+    # The old buildall.sh matrix, minus targets the Go 1.27 toolchain no longer
+    # builds: openbsd/mips64 and windows/arm were removed upstream, so listing
+    # them here would fail the whole release. Everything below was verified to
+    # cross-compile with `go build` on Go 1.27.
+    goos:
+      - darwin
+      - freebsd
+      - linux
+      - netbsd
+      - openbsd
+      - windows
+    goarch:
+      - amd64
+      - arm64
+      - "386"
+      - arm
+      # loong64 is a linux-only port, so the cross product below has to be
+      # pruned for every other OS instead of being added per-OS.
+      - loong64
+    # GOARM=7 is what the old script produced (`go build` default) and the
+    # baseline for every arm board still receiving Go releases.
+    goarm:
+      - "7"
+    ignore:
+      # Darwin has no 32-bit port and never had an arm (32-bit) one.
+      - goos: darwin
+        goarch: "386"
+      - goos: darwin
+        goarch: arm
+      - goos: darwin
+        goarch: loong64
+      # loong64 exists on linux only.
+      - goos: freebsd
+        goarch: loong64
+      - goos: netbsd
+        goarch: loong64
+      - goos: openbsd
+        goarch: loong64
+      # windows/arm was removed from Go after 1.25; windows/arm64 is the
+      # supported 64-bit arm port.
+      - goos: windows
+        goarch: arm
+      - goos: windows
+        goarch: loong64
+
+archives:
+  - id: adcscli
+    # tar.gz everywhere, zip on Windows: the convention users expect from a
+    # release page (and what Explorer can open without extra tools).
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    # Spell the template out instead of relying on the default: docs/CI.md
+    # quotes the resulting asset names, so they must not drift silently.
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      # Globbed so the archive does not depend on whether the docs team writes
+      # CHANGELOG.md or keeps a plain CHANGELOG in the checkout.
+      - LICENSE*
+      - README*
+      - CHANGELOG*
+
+checksum:
+  # Emitted as an asset; `sha256sum -c adcs-go_<version>_checksums.txt` verifies a
+  # download. sha256 is GoReleaser's default and is set explicitly for clarity.
+  # Note the singular key name: v2 renamed the old `checksums` block.
+  name_template: "{{ .ProjectName }}_{{ .Version }}_checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  # Conventional Commit prefixes become sections; anything unrecognised lands in
+  # "Other changes" rather than disappearing.
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: Documentation
+      regexp: '^.*?docs(\([[:word:]]+\))??!?:.+$'
+      order: 3
+    - title: Other changes
+      order: 999
+  filters:
+    # Noise that would bury user-visible changes in the release notes.
+    exclude:
+      - '^docs(\([[:word:]]+\))?:'
+      - '^test(\([[:word:]]+\))?:'
+      - '^ci(\([[:word:]]+\))?:'
+      - '^chore(\([[:word:]]+\))?:'
+      - '^style(\([[:word:]]+\))?:'
+      - '^Merge pull request'
+      - '^Merge branch'
+
+release:
+  # Publish immediately: a draft release would leave the module proxy and the
+  # release page out of sync until someone remembers to click publish.
+  draft: false
+  # Tags such as v0.2.0-rc.1 are marked as pre-releases automatically.
+  prerelease: auto

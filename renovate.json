@@ -1,0 +1,81 @@
+{
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":dependencyDashboard",
+    ":automergeRequireAllStatusChecks"
+  ],
+  "enabledManagers": [
+    "gomod",
+    "github-actions"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "rebaseWhen": "behind-base-branch",
+  "schedule": [
+    "every weekend"
+  ],
+  "timezone": "Europe/Moscow",
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "packageRules": [
+    {
+      "description": "The go directive is a deliberate floor (Go 1.27 for the standard-library cipher/TLS APIs this module relies on): bump go.mod by hand, and let the \"Test (Go stable)\" CI leg be the canary for newer toolchains",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "golang-version"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Go module majors: one PR per dependency, never automerged, because a major bump of the NTLM or x/net layer is a code change",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": null,
+      "automerge": false
+    },
+    {
+      "description": "Go module minor/patch/digest updates: one grouped PR, so the dependency churn arrives as a single reviewable diff",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "go dependencies (non-major)"
+    },
+    {
+      "description": "GitHub Actions: pin to commit digests so a moved tag cannot change what CI runs",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "pinDigests": true,
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge patch and digest updates only, once every status check passes; platformAutomerge merges through the branch protection rules rather than around them",
+      "matchManagers": [
+        "gomod",
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "digest"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true,
+      "ignoreTests": false
+    }
+  ]
+}

@@ -1,3 +1,45 @@
-cli/adcscli/adcscli
-.vscode
-out/
+# Build output
+/adcscli
+/cli/adcscli/adcscli
+/out/
+/dist/
+/bin/
+
+# Editor and IDE state
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Local reference copy of the Microsoft ADCS web-enrollment server sources.
+# It is not ours to redistribute and it carries deployment-specific values.
+/certsrv/
+
+# Team coordination scratch space
+/.team/
+
+# Go test and profiling artifacts
+coverage.out
+coverage*.out
+coverage.html
+*.test
+*.prof
+*.sarif
+
+# Vendored dependencies (the module has none; kept so a local vendor tree is
+# never committed by accident)
+/vendor/
+
+# Local environment and secrets; certificate material never belongs in git
+.env
+.env.*
+secrets/
+*.pem
+*.key
+*.crt
+*.csr
