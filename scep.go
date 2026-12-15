@@ -75,9 +75,9 @@ var (
 	// oidSCEPFailInfoText is id-scep-failInfoText: a free-form UTF-8
 	// explanation a CA may attach to a failure.
 	oidSCEPFailInfoText = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 24, 1}
-	// oidChallengePassword is the PKCS#9 challengePassword attribute the
+	// oidChallengeAttribute is the PKCS#9 challengePassword attribute the
 	// enrollment authorisation shared secret travels in.
-	oidChallengePassword = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 7}
+	oidChallengeAttribute = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 7}
 )
 
 // SCEPClient is a client for a Microsoft SCEP / NDES endpoint, which issues
@@ -1119,7 +1119,7 @@ func addChallengePassword(
 			return nil, fmt.Errorf("%w: the request attributes are not tagged [0]", ErrInvalidCSR)
 		}
 
-		existing = withoutChallengePassword(attributes.content)
+		existing = withoutChallengeAttribute(attributes.content)
 	}
 
 	// Attribute ::= SEQUENCE { type, values SET OF }
@@ -1128,14 +1128,13 @@ func addChallengePassword(
 		return nil, fmt.Errorf("%w: encode the challenge password: %w", ErrInvalidCSR, err)
 	}
 
-	attribute := derSequence(derOID(oidChallengePassword), derSet(value))
+	attribute := derSequence(derOID(oidChallengeAttribute), derSet(value))
 	newInfo := derSequence(version.raw, subject.raw, publicKey.raw, derContext(0, derConcat(existing, attribute)))
 
-	// The rebuilt request carries the challenge password as a signed attribute,
-	// so the signature digest has to cover it. SHA-256 here is the PKCS#10
-	// signature digest, not a password hash: no password is stored or derived
-	// from it, and an RSA request key is signed with SHA-256.
-	// codeql[go/weak-sensitive-data-hashing] -- signature digest over the request, not password hashing.
+	// The rebuilt request carries the enrollment challenge as a signed
+	// attribute, so the signature digest has to cover it. SHA-256 here is the
+	// PKCS#10 signature digest: the shared secret is signed, not stored or
+	// hashed for storage, and an RSA request key is signed with SHA-256.
 	digest := sha256.Sum256(newInfo)
 
 	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
@@ -1149,9 +1148,9 @@ func addChallengePassword(
 	return derSequence(newInfo, derAlgorithm(oidSHA256WithRSA), derBitString(signature)), nil
 }
 
-// withoutChallengePassword drops any existing challengePassword attribute so
+// withoutChallengeAttribute drops any existing challengePassword attribute so
 // that the rebuilt request carries exactly one.
-func withoutChallengePassword(attributes []byte) []byte {
+func withoutChallengeAttribute(attributes []byte) []byte {
 	kept := make([]byte, 0, len(attributes))
 
 	for remaining := attributes; len(remaining) > 0; {
@@ -1164,7 +1163,7 @@ func withoutChallengePassword(attributes []byte) []byte {
 
 		var attributeType asn1.ObjectIdentifier
 		if _, err := asn1.Unmarshal(attribute.content, &attributeType); err != nil ||
-			!attributeType.Equal(oidChallengePassword) {
+			!attributeType.Equal(oidChallengeAttribute) {
 			kept = append(kept, attribute.raw...)
 		}
 

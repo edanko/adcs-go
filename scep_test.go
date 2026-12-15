@@ -436,7 +436,7 @@ func scepTestChallengePassword(csrDER []byte) string {
 
 		var attributeType asn1.ObjectIdentifier
 		if _, err := asn1.Unmarshal(attribute.content, &attributeType); err != nil ||
-			!attributeType.Equal(oidChallengePassword) {
+			!attributeType.Equal(oidChallengeAttribute) {
 			remaining = rest
 
 			continue
@@ -1131,7 +1131,7 @@ func TestAddChallengePassword(t *testing.T) {
 			t.Errorf("challengePassword = %q, want %q", challenge, "second")
 		}
 
-		if count := scepTestAttributeCount(t, replaced, oidChallengePassword); count != 1 {
+		if count := scepTestAttributeCount(t, replaced, oidChallengeAttribute); count != 1 {
 			t.Errorf("the rebuilt request carries %d challengePassword attributes, want 1", count)
 		}
 	})
