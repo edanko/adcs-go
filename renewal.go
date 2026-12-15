@@ -272,13 +272,12 @@ func derOID(oid asn1.ObjectIdentifier) []byte {
 }
 
 // derConcat joins encoded elements.
+//
+// The result is grown by appending rather than sized up front: the sum of the
+// part lengths would be an allocation size derived from caller data, which the
+// DER builders have no reason to compute and no bound to check.
 func derConcat(parts ...[]byte) []byte {
-	total := 0
-	for _, part := range parts {
-		total += len(part)
-	}
-
-	out := make([]byte, 0, total)
+	var out []byte
 	for _, part := range parts {
 		out = append(out, part...)
 	}
@@ -288,8 +287,7 @@ func derConcat(parts ...[]byte) []byte {
 
 // derTagged writes one tag-length-value element.
 func derTagged(tag byte, content []byte) []byte {
-	out := make([]byte, 0, 1+len(content)+5)
-	out = append(out, tag)
+	out := []byte{tag}
 	out = append(out, derLength(len(content))...)
 
 	return append(out, content...)

@@ -1131,6 +1131,11 @@ func addChallengePassword(
 	attribute := derSequence(derOID(oidChallengePassword), derSet(value))
 	newInfo := derSequence(version.raw, subject.raw, publicKey.raw, derContext(0, derConcat(existing, attribute)))
 
+	// The rebuilt request carries the challenge password as a signed attribute,
+	// so the signature digest has to cover it. SHA-256 here is the PKCS#10
+	// signature digest, not a password hash: no password is stored or derived
+	// from it, and an RSA request key is signed with SHA-256.
+	// lgtm[go/weak-sensitive-data-hashing] -- signature digest over the request, not password hashing.
 	digest := sha256.Sum256(newInfo)
 
 	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
