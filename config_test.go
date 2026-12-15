@@ -98,6 +98,14 @@ func TestNewValidation(t *testing.T) {
 			},
 			want: ErrInvalidConfig,
 		},
+		"skip verify with root pem": {
+			cfg: Config{
+				BaseURL:       "https://ca.example.com/certsrv/",
+				TLSSkipVerify: true,
+				RootCAPEM:     []byte("-----BEGIN CERTIFICATE-----"),
+			},
+			want: ErrInvalidConfig,
+		},
 		"unusable root pem": {
 			cfg: Config{
 				BaseURL:   "https://ca.example.com/certsrv/",
@@ -307,6 +315,11 @@ func TestAuthTransport(t *testing.T) {
 		"auto": {
 			cfg:         Config{Username: "svc-adcs", Password: "changeme", Auth: AuthAuto},
 			wantWrapped: true,
+		},
+		"username token": {
+			// The message authorises itself, so the transport stays plain.
+			cfg:         Config{Username: "svc-adcs", Password: "changeme", Auth: AuthUsernamePassword},
+			wantWrapped: false,
 		},
 	}
 

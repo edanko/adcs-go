@@ -8,7 +8,182 @@ and this project adheres to
 
 ## [Unreleased]
 
-Nothing yet. Changes for the next release are added here.
+### Added
+
+- **SCEP/NDES enrollment is verified end to end.** `NewSCEPClient` and
+  `*SCEPClient` implement MS-SCEP: `GetCACaps`, `GetCACert` and `Enroll`, which
+  seals the PKCS#10 in a CMS EnvelopedData and SignedData, posts it to
+  `PKIOperation`, and parses the CertRep (issued, pending or refused), and
+  `Poll`, which re-asks with a GetCertInitial message for a request the CA
+  answered as pending. New dependency: `github.com/smallstep/scep` with
+  `github.com/smallstep/pkcs7`. Live test `TestIntegrationSCEP` enrolls against
+  a real NDES and issues a certificate (`ADCS_SCEP_URL`,
+  `ADCS_SCEP_CHALLENGE`, the challenge the NDES admin page displays).
+- **CLI support for SCEP/NDES.** `adcscli` gains `-scep-url` (default
+  `ADCS_SCEP_URL`), `scep-enroll` and `scep-poll`. `scep-enroll` takes the CSR,
+  the requestor certificate/key that sign the SCEP messages and the challenge
+  password (`-challenge`, `-challenge-stdin`, `ADCS_SCEP_CHALLENGE` or
+  `ADCS_SCEP_CHALLENGE_FILE`); `scep-poll` repeats the request's transaction ID
+  and CSR subject. A pending SCEP request exits 2 and a refused one exits 3,
+  like the other protocols.
+
+- **Key-based renewal is verified end to end.** `EnrollmentClient.Renew` renews
+  a certificate with the key of the one it replaces and the service issues a new
+  one. The PKCS#10 carries the `szOID_RENEWAL_CERTIFICATE` attribute
+  (`1.3.6.1.4.1.311.13.1`), which `Renew` adds and re-signs, and the token is a
+  version 1 (PKCS#7 v1.5) SignedData signed directly over the content with no
+  signed attributes — a CMS v3 document is rejected with `ASN1 bad tag value`.
+  New live test `TestIntegrationCESRenew` (`ADCS_CES_RENEWAL_URL`,
+  `ADCS_CES_RENEWAL_TEMPLATE`).
+
+- **Certificate authentication is verified end to end for enrollment.** A
+  certificate-mode CES issues a certificate to a caller presenting a CA-issued
+  client certificate at the TLS handshake, and refuses the request without one.
+  New live test `TestIntegrationCESCertificate` covers both halves
+  (`ADCS_CES_CERTIFICATE_URL`, `ADCS_CLIENT_CERT`, `ADCS_CLIENT_KEY`).
+
+- **MS-XCEP: certificate enrollment policy discovery.** `NewPolicyClient` and
+  `*PolicyClient` speak the Certificate Enrollment Policy web service.
+  `GetPolicies` returns a typed `*PolicyResponse` — the policies the caller may
+  enroll, the authorities that issue them, and each authority's CES endpoints
+  with their priority, renewal-only flag and `ClientAuthentication` bitmask.
+  `GetPoliciesSince` asks only for changes after a policy time the caller
+  supplies, and `PolicyResponse.NotChanged` reports an unchanged collection so a
+  caller can cache it. OID and CA references in the answer are resolved during
+  parsing into `EnrollmentPolicy.OID`, `PolicyExtension.OID` and
+  `EnrollmentPolicy.Authorities`. The CA signing certificate is parsed into
+  `CertificateAuthority.Certificate`.
+- **MS-WSTEP: certificate enrollment over SOAP.** `NewEnrollmentClient` and
+  `*EnrollmentClient` speak the Certificate Enrollment Service. `SubmitRequest`
+  sends a PKCS#10 request and a template for a certificate, `CheckRequest` asks
+  the CA about a queued request, and both return a typed `*EnrollmentResponse`
+  carrying the classified `Status`, the request ID, the issued certificate in
+  PEM, the `PKCS#7` chain in PEM and the CA's disposition text. The
+  `RequestSecurityTokenResponseCollection` answer, the pending token trap and the
+  free-form disposition text are documented in
+  [docs/PROTOCOL.md](docs/PROTOCOL.md); the package maps the disposition onto the
+  existing `Status` values and turns a refusal fault into the existing
+  `*DispositionError`.
+- **Key-based renewal over CES.** `EnrollmentClient.Renew` and the new `Renewal`
+  type submit a key-based renewal: `Renewal` carries the certificate being
+  renewed and its private key, and `Renew` rejects a nil certificate, a nil key, a
+  key that does not match the certificate, a key type that cannot be compared and
+  a certificate key algorithm other than RSA or ECDSA
+  (`ErrInvalidConfig`), and the CSR is still validated locally (`ErrInvalidCSR`).
+  `Renew` adds the `szOID_RENEWAL_CERTIFICATE` attribute
+  (`1.3.6.1.4.1.311.13.1`) naming the old certificate and re-signs the request
+  with the same key, then wraps it in a PKCS#7 v1.5 `SignedData` (version 1, not
+  CMS v3) over the PKCS#10 as `id-data`, signed directly over the content with no
+  signed attributes — the shape Windows `CertEnroll` produces and a live CES
+  accepts. It is sent with `BinarySecurityToken ValueType` `…#PKCS7` instead of
+  `…#PKCS10`. A renewal is never retried.
+- **CLI renewal flags.** `enroll` accepts `-renew-cert FILE` and `-renew-key
+  FILE` (both required together, loaded with `tls.LoadX509KeyPair`) to select the
+  renewal path instead of a new enrollment.
+- **A shared transport core for all three clients.** The HTTP client, retry
+  policy, credentials and retry loop now live in one embedded `core`, so web
+  enrollment, CEP and CES cannot drift apart in retry, TLS or credential
+  behaviour. `New`, `NewPolicyClient` and `NewEnrollmentClient` share one
+  configuration validation path.
+- **CLI commands `policies`, `enroll` and `query`**, with global `-cep-url` and
+  `-ces-url` flags and the `ADCS_CEP_URL` / `ADCS_CES_URL` environment defaults.
+  `policies` lists the CEP policies as a table whose last column is the CES URI
+  for `enroll` and `query`; both take `-csr`/`-stdin`, `-template` and `-out`
+  (`enroll`) or `-requestid` and `-out` (`query`), and keep the existing
+  `0`/`1`/`2`/`3`/`4` exit-code contract.
+- **Message authentication for the web services.** `AuthUsernamePassword` (CLI:
+  `-auth username`) authenticates a CEP or CES request with a WS-Security
+  username token in the SOAP header, for endpoints installed with the username
+  authentication type. The transport stays anonymous and the token is the
+  plaintext profile over TLS, which is the form a live CA accepted; a digested
+  password is rejected by the service. `New` rejects the mode because the
+  web-enrollment pages have no SOAP message to authorise. `Config.Auth` documents
+  the message mode alongside the transport modes, and the token construction is
+  covered by unit and live integration tests (`ADCS_CEP_USERNAME_URL`,
+  `ADCS_CES_USERNAME_URL`).
+- **HTTP Digest authentication (RFC 7616).** `AuthDigest` (CLI:
+  `-auth digest`) answers an IIS Digest challenge with a hash of the credentials,
+  so the password never crosses the wire. It is implemented in `digest.go` with
+  the standard library only and adds no dependency. The client answers
+  `qop=auth` and the `MD5`, `MD5-sess`, `SHA-256` and `SHA-256-sess` algorithms,
+  prefers the strongest challenge offered, keeps a bound per-nonce count and
+  replays a request body for the authenticated exchange. It never sends the Basic
+  header. Server prerequisites: the Web-Digest-Auth feature, Digest enabled on
+  the virtual directory, and the account stored with reversible encryption.
+- **Real Kerberos authentication (SPNEGO).** `AuthKerberos` (CLI:
+  `-auth kerberos`, alias `spnego`) obtains a Kerberos service ticket from the
+  realm's KDC and presents it to IIS as a `Negotiate` token — real Kerberos, not
+  the NTLM fallback of `AuthNTLM`. It requires `Config.KerberosRealm`;
+  `Config.KerberosConfigFile` optionally names a `krb5.conf` and otherwise the
+  KDC is discovered through DNS SRV records; `Config.KerberosSPN` overrides the
+  default `HTTP/<request host>`. The ticket is obtained before the request (the
+  package's bodies are one-shot readers), the session is reused, and a failed
+  authorization renews it once. This adds the module's **only new direct
+  requirement in this release**, `github.com/jcmturner/gokrb5/v8` v8.4.4, with
+  its own indirect dependencies. Known limitation: it does not compute a TLS
+  channel binding, so a site that enforces Extended Protection (WCF
+  `policyEnforcement="Always"` with IIS `tokenChecking="Require"`) rejects the
+  logon with `STATUS_BAD_BINDINGS (0xC000035B)`; NTLM remains the fallback
+  there.
+- **New configuration and CLI surface for those modes.**
+  `Config.KerberosRealm`, `Config.KerberosConfigFile`, `Config.KerberosSPN` and
+  `Config.ClientCertificate`, and the CLI flags `-kerberos-realm`
+  (`ADCS_KERBEROS_REALM`), `-kerberos-config` (`ADCS_KERBEROS_CONFIG`),
+  `-client-cert` and `-client-key` (given together, loaded with
+  `tls.LoadX509KeyPair`). `-auth` now accepts `auto`, `basic`, `ntlm`,
+  `username`, `digest` and `kerberos`.
+- **Client-certificate authentication, verified for CEP policy discovery.**
+  `Config.ClientCertificate` presents an X.509 certificate for a deployment
+  installed with certificate authentication (`clientAuthentication` bit 8). A
+  CA-issued certificate with the Client Authentication EKU and a UPN SAN is
+  accepted by a `KeyBasedRenewal_ADPolicyProvider_CEP_Certificate` instance,
+  which returns `GetPoliciesResponse` with HTTP 200 (HTTP 403 without the
+  certificate), and `NewPolicyClient(...).GetPolicies(ctx)` succeeds; an empty
+  policy list is normal in key-based renewal mode until a KBR template is
+  configured. The CES instance (`<CA>_CES_KeyBasedRenewal`) accepts and maps the
+  certificate too — authentication succeeds — but a renewal fails authorization
+  with `Attempted to perform an unauthorized operation` (most likely template/CA
+  permissions). The deployment must install the CEP instance with
+  `-KeyBasedRenewal` and the CES with `-RenewalOnly -AllowKeyBasedRenewal` —
+  without them an instance answers `anonymous or un-authenticated caller` —
+  enable handshake-time certificate negotiation
+  (`clientcertnegotiation=enable`), keep the WCF
+  `mapClientCertificateToWindowsAccount="true"`, and give the CES service account
+  `IIS_IUSRS` plus S4U2Self constrained delegation. `Config.TLSConfig` remains
+  the general way to supply TLS settings the configuration does not model (the
+  two combine). For a renewal on a certificate-mode CES, `Renew` builds the
+  PKCS#7 request that the renewal-only service requires; it is verified end to
+  end against a live CES.
+- **Integration-test coverage for the web services and every authentication
+  mode**, behind the `integration` build tag and independently skippable by its
+  own variable: `ADCS_CEP_URL` / `ADCS_CES_URL` (with `ADCS_CES_TEMPLATE`,
+  `ADCS_CES_REQUEST_ID` and the opt-in `ADCS_CES_ENROLL`, which submits a
+  request), `ADCS_CEP_USERNAME_URL` / `ADCS_CES_USERNAME_URL` for the WS-Security
+  token, `ADCS_KERBEROS_REALM` (with `ADCS_KERBEROS_CONFIG` and
+  `ADCS_KERBEROS_SPN`) for Kerberos, and `ADCS_DIGEST_USERNAME` /
+  `ADCS_DIGEST_PASSWORD` for Digest.
+
+### Fixed
+
+- **`Config.TLSConfig` was documented but silently ignored.** The field was
+  described as the base TLS configuration, but `applyTLS` was never given it, so
+  its settings — a client certificate, a minimum version, a cipher list, a
+  `RootCAs` pool of its own — had no effect. It is now the base the transport is
+  built from, cloned and then overridden by the `Config` fields, and
+  `TLSSkipVerify` combined with a `TLSConfig.RootCAs` is still rejected as
+  contradictory. **This is a behaviour change for callers who set `TLSConfig`**:
+  those settings now apply, which is what the documentation always promised.
+  Covered by `tls_test.go` against a test server that requires a client
+  certificate.
+
+Nothing existing about the wire protocols changed: web enrollment, CEP and CES,
+their APIs and their framing are untouched, and the only behaviour change is the
+`TLSConfig` fix above. The CEP, CES and username-token work added no module
+dependency — the SOAP support is built on the standard library, including its
+`uuid` package for the message id. The Kerberos mode is the one exception: it
+requires `github.com/jcmturner/gokrb5/v8` v8.4.4, the only new direct requirement
+in this release (its indirect dependencies come with it), alongside the existing
+`github.com/edanko/go-ntlmssp` and `golang.org/x/net`.
 
 ## [1.0.0] - 2026-11-19
 

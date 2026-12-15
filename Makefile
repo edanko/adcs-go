@@ -57,17 +57,23 @@ cover: ## Run the tests and fail if library coverage is below COVERAGE_FLOOR.
 			'BEGIN { if (total + 0 < floor + 0) { printf "coverage %s%% is below the %s%% floor\n", total, floor; exit 1 } }'
 	@echo "profiles written to coverage.out and coverage-lib.out; view with: $(GO) tool cover -html=coverage-lib.out"
 
-test-integration: ## Run the live-ADCS integration test; skips when ADCS_* variables are unset.
+test-integration: ## Run the live-ADCS integration tests; skips when the ADCS_* variables are unset.
 	@set -u; \
-	if [ -z "$${ADCS_URL:-}" ] && [ -z "$${ADCS_USERNAME:-}" ] && [ -z "$${ADCS_PASSWORD:-}" ]; then \
-		echo "skipping: ADCS_URL, ADCS_USERNAME and ADCS_PASSWORD are not set"; \
-		echo "set them to point the integration tests at a real ADCS web-enrollment server"; \
+	if [ -z "$${ADCS_URL:-}" ] && [ -z "$${ADCS_CEP_URL:-}" ] && [ -z "$${ADCS_CES_URL:-}" ] && \
+	   [ -z "$${ADCS_SCEP_URL:-}" ] && [ -z "$${ADCS_USERNAME:-}" ] && [ -z "$${ADCS_PASSWORD:-}" ]; then \
+		echo "skipping: no ADCS_* variable is set"; \
+		echo "set ADCS_URL (web enrollment), ADCS_CEP_URL (policy), ADCS_CES_URL (enrollment)"; \
+		echo "and/or ADCS_SCEP_URL (SCEP/NDES); the SOAP and web tests need ADCS_USERNAME and ADCS_PASSWORD"; \
 		exit 0; \
 	fi; \
 	missing=""; \
-	[ -n "$${ADCS_URL:-}" ] || missing="$$missing ADCS_URL"; \
-	[ -n "$${ADCS_USERNAME:-}" ] || missing="$$missing ADCS_USERNAME"; \
-	[ -n "$${ADCS_PASSWORD:-}" ] || missing="$$missing ADCS_PASSWORD"; \
+	if [ -n "$${ADCS_URL:-}" ] || [ -n "$${ADCS_CEP_URL:-}" ] || [ -n "$${ADCS_CES_URL:-}" ]; then \
+		[ -n "$${ADCS_USERNAME:-}" ] || missing="$$missing ADCS_USERNAME"; \
+		[ -n "$${ADCS_PASSWORD:-}" ] || missing="$$missing ADCS_PASSWORD"; \
+	fi; \
+	if [ -z "$${ADCS_URL:-}" ] && [ -z "$${ADCS_CEP_URL:-}" ] && [ -z "$${ADCS_CES_URL:-}" ] && [ -z "$${ADCS_SCEP_URL:-}" ]; then \
+		missing="$$missing ADCS_URL|ADCS_CEP_URL|ADCS_CES_URL|ADCS_SCEP_URL"; \
+	fi; \
 	if [ -n "$$missing" ]; then \
 		echo "incomplete integration configuration, missing:$$missing" >&2; \
 		exit 1; \

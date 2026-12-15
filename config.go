@@ -1,7 +1,6 @@
 package adcs
 
 import (
-	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -32,25 +31,68 @@ const (
 	// are never sent as cleartext Basic authentication even if the server asks
 	// for it.
 	AuthNTLM
+	// AuthUsernamePassword authenticates with a WS-Security username token in
+	// the SOAP message rather than at the transport, which is the "Message
+	// Username and Password Authentication" that a certificate enrollment web
+	// service configured for username authentication accepts. The transport is
+	// left anonymous, so the endpoint must be a CEP or CES virtual directory
+	// installed with that AuthenticationType; the web-enrollment pages cannot
+	// use it and [New] rejects it.
+	AuthUsernamePassword
+	// AuthDigest authenticates with HTTP Digest authentication (RFC 7616), so
+	// the password is never sent: the server sends a challenge and the client
+	// answers with a hash of it. The IIS virtual directory must have Digest
+	// authentication enabled, and the account must be able to be stored with
+	// reversible or advanced-digest credentials.
+	AuthDigest
+	// AuthKerberos authenticates with a Kerberos service ticket presented as a
+	// SPNEGO "Negotiate" token, which is real Kerberos rather than the NTLM
+	// fallback of [AuthNTLM]. It needs [Config.KerberosRealm] and a reachable
+	// key distribution centre.
+	AuthKerberos
 )
 
 // Config configures a [Client].
 //
 // BaseURL is the only required field. Everything else has a documented default.
 type Config struct {
-	// BaseURL is the URL of the IIS web-enrollment virtual directory, for
-	// example "https://ca.example.com/certsrv/". It must be an absolute http or
-	// https URL without a query string or fragment; a trailing slash is
-	// optional and normalized away.
+	// BaseURL is the endpoint the client talks to: the IIS web-enrollment
+	// virtual directory for [New], for example
+	// "https://ca.example.com/certsrv/", or the web-service endpoint itself for
+	// [NewPolicyClient] and [NewEnrollmentClient], for example
+	// "https://ca.example.com/ca-ca_CES_Kerberos/service.svc/CES". It must be an
+	// absolute http or https URL without a query string or fragment; a trailing
+	// slash is optional and normalized away.
 	BaseURL string
 	// Username is the account used to authenticate. It may be a plain user
 	// name, a "DOMAIN\user" name or a user principal name.
 	Username string
 	// Password is the password of Username.
+	//
+	// With [AuthUsernamePassword] it is carried in the WS-Security header of
+	// the SOAP message, which the protocol defines as a plaintext token over
+	// TLS: the connection must use https, because the password is not hashed.
 	Password string
 	// Auth selects the authentication mode. The zero value, [AuthAuto], lets
-	// the server choose between Basic and NTLM.
+	// the server choose between Basic and NTLM. [AuthUsernamePassword] is the
+	// exception: it authenticates inside the SOAP message and is only valid for
+	// [NewPolicyClient] and [NewEnrollmentClient]. [AuthDigest] and
+	// [AuthKerberos] authenticate the transport with a digest exchange and a
+	// Kerberos service ticket respectively.
 	Auth AuthMode
+	// KerberosRealm is the Kerberos realm, which for Active Directory is the
+	// DNS name of the domain in upper case, for example "CORP.EXAMPLE.COM". It
+	// is required by [AuthKerberos] and ignored otherwise.
+	KerberosRealm string
+	// KerberosConfigFile is the path of a krb5.conf holding the realm to
+	// key-distribution-centre mapping. It is optional: when it is empty the
+	// realm's KDC is discovered through DNS SRV records, which works on a host
+	// that can resolve the domain.
+	KerberosConfigFile string
+	// KerberosSPN is the service principal name to request, for example
+	// "HTTP/ca.example.com". It is optional: when it is empty the name is built
+	// from the request host, which is what a deployment expects.
+	KerberosSPN string
 	// Timeout bounds a single attempt, including the NTLM exchange. Zero
 	// selects the default of 30s; a negative value disables the timeout, so
 	// that deadlines come from the caller's context alone.
@@ -80,8 +122,15 @@ type Config struct {
 	TLSSkipVerify bool
 	// TLSConfig is an optional base TLS configuration. It is cloned, never
 	// modified, and the TLS settings of this struct are applied on top of it. It
-	// is ignored when Transport is set to a non-standard RoundTripper.
+	// is ignored when Transport is set to a non-standard RoundTripper. It is
+	// where a client certificate, a minimum TLS version or any other TLS setting
+	// that this struct does not model is supplied.
 	TLSConfig *tls.Config
+	// ClientCertificate is presented to a server that requires a client
+	// certificate. It is a convenience for the common case of the certificate
+	// authentication type: it is appended to the certificates of TLSConfig, so
+	// the two may be used together.
+	ClientCertificate *tls.Certificate
 	// Transport is an advanced option that replaces the transport the client
 	// builds. The TLS fields above are applied to it when it is an
 	// *http.Transport, by cloning it; any other RoundTripper is used as given.
@@ -214,7 +263,8 @@ func hasTLSSettings(cfg Config) bool {
 	return cfg.RootCAs != nil ||
 		len(cfg.RootCAPEM) > 0 ||
 		cfg.TLSSkipVerify ||
-		cfg.TLSConfig != nil
+		cfg.TLSConfig != nil ||
+		cfg.ClientCertificate != nil
 }
 
 // applyTLS returns a clone of base carrying the TLS settings of cfg, with a
@@ -233,10 +283,17 @@ func applyTLS(base *tls.Config, cfg Config) *tls.Config {
 		out.RootCAs = cfg.RootCAs
 	}
 
+	if cfg.ClientCertificate != nil {
+		out.Certificates = append(out.Certificates, *cfg.ClientCertificate)
+	}
+
 	if cfg.TLSSkipVerify {
 		// Config.TLSSkipVerify is an explicit, documented opt-in, which is why
 		// the insecure setting is annotated instead of being enabled silently.
-		out.InsecureSkipVerify = true // Explicit, documented opt-in via Config.TLSSkipVerify.
+		// Explicit, documented opt-in via Config.TLSSkipVerify, and the only way
+		// to reach a lab CA whose signing certificate cannot be obtained.
+		// #nosec G402 -- deliberate, opt-in, and documented in Config.
+		out.InsecureSkipVerify = true
 	}
 
 	return out
@@ -252,7 +309,16 @@ func newTransport(cfg Config) http.RoundTripper {
 		}
 
 		clone := standard.Clone()
-		clone.TLSClientConfig = applyTLS(clone.TLSClientConfig, cfg)
+
+		// Config.TLSConfig is the base for the transport's own TLS settings when
+		// it carries none, so a caller can supply client certificates without
+		// building a whole transport.
+		base := clone.TLSClientConfig
+		if base == nil {
+			base = cfg.TLSConfig
+		}
+
+		clone.TLSClientConfig = applyTLS(base, cfg)
 		// Cloning a transport leaves it free to negotiate HTTP/2, which the
 		// enrollment pages of IIS deployments commonly break on, so the clone is
 		// pinned to HTTP/1.1 as well.
@@ -270,7 +336,10 @@ func newTransport(cfg Config) http.RoundTripper {
 		IdleConnTimeout:       defaultIdleConnTimeout,
 		TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
 		ExpectContinueTimeout: defaultExpectContinueTimeout,
-		TLSClientConfig:       applyTLS(nil, cfg),
+		// Config.TLSConfig is a documented base for the connection: it is where a
+		// client certificate, a minimum TLS version or any other TLS setting
+		// that Config does not model is supplied.
+		TLSClientConfig: applyTLS(cfg.TLSConfig, cfg),
 		// An empty TLSNextProto map pins the connection to HTTP/1.1.
 		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}
@@ -287,6 +356,16 @@ func authTransport(transport http.RoundTripper, cfg Config) http.RoundTripper {
 	}
 
 	switch cfg.Auth {
+	case AuthDigest:
+		// Digest answers a challenge, so the transport performs the exchange.
+		return newDigestTransport(transport, cfg)
+	case AuthKerberos:
+		// Kerberos obtains a service ticket and presents it as a Negotiate
+		// token, which is what makes this real Kerberos rather than NTLM.
+		return newKerberosTransport(transport, cfg)
+	}
+
+	switch cfg.Auth {
 	case AuthNTLM:
 		// AllowBasicAuth is false, so the negotiator refuses a Basic challenge
 		// and never puts the password on the wire as cleartext.
@@ -294,7 +373,9 @@ func authTransport(transport http.RoundTripper, cfg Config) http.RoundTripper {
 	case AuthAuto:
 		// Answer whichever challenge the server issues.
 		return ntlmssp.Negotiator{RoundTripper: transport, AllowBasicAuth: true}
-	default: // AuthBasic
+	default: // AuthBasic, AuthUsernamePassword
+		// Basic is sent pre-emptively and never negotiated; a username token
+		// authorises the SOAP message, so the transport stays anonymous.
 		return transport
 	}
 }
@@ -318,32 +399,69 @@ func newHTTPClient(cfg Config) *http.Client {
 	}
 }
 
-// New returns a ready-to-use [Client]. It validates the configuration but
-// performs no network calls.
+// New returns a ready-to-use [Client] for the web-enrollment pages of a
+// certificate authority. It validates the configuration but performs no network
+// calls.
 //
 // The returned client is safe for concurrent use by multiple goroutines.
 func New(cfg Config) (*Client, error) {
-	baseURL, err := normalizeBaseURL(cfg.BaseURL)
+	prepared, err := normalizeConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 
+	if prepared.Auth == AuthUsernamePassword {
+		return nil, fmt.Errorf(
+			"%w: the web-enrollment pages cannot use AuthUsernamePassword: "+
+				"it authorises a SOAP message, so it is only valid for NewPolicyClient and NewEnrollmentClient",
+			ErrInvalidConfig,
+		)
+	}
+
+	return &Client{
+		baseURL: prepared.BaseURL,
+		core:    newCore(prepared),
+		auth:    prepared.Auth,
+	}, nil
+}
+
+// normalizeConfig validates a configuration and returns it ready for a client:
+// BaseURL is normalized and a RootCAPEM bundle is resolved into a CertPool.
+//
+// It is the single validation entry point of the package. Every protocol client
+// of the package goes through it, so the TLS, credential and authentication
+// rules cannot drift between them.
+func normalizeConfig(cfg Config) (Config, error) {
+	baseURL, err := normalizeBaseURL(cfg.BaseURL)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg.BaseURL = baseURL
+
 	switch cfg.Auth {
-	case AuthAuto, AuthBasic, AuthNTLM:
+	case AuthAuto, AuthBasic, AuthNTLM, AuthUsernamePassword, AuthDigest, AuthKerberos:
 	default:
-		return nil, fmt.Errorf("%w: unknown authentication mode %d", ErrInvalidConfig, cfg.Auth)
+		return Config{}, fmt.Errorf("%w: unknown authentication mode %d", ErrInvalidConfig, cfg.Auth)
 	}
 
 	if cfg.Auth != AuthAuto && (cfg.Username == "" || cfg.Password == "") {
-		return nil, fmt.Errorf(
+		return Config{}, fmt.Errorf(
 			"%w: %s requires Config.Username and Config.Password",
 			ErrInvalidConfig, authModeName(cfg.Auth),
 		)
 	}
 
+	if cfg.Auth == AuthKerberos && cfg.KerberosRealm == "" {
+		return Config{}, fmt.Errorf(
+			"%w: AuthKerberos requires Config.KerberosRealm",
+			ErrInvalidConfig,
+		)
+	}
+
 	tlsRootCAs := cfg.TLSConfig != nil && cfg.TLSConfig.RootCAs != nil
-	if cfg.TLSSkipVerify && (cfg.RootCAs != nil || tlsRootCAs) {
-		return nil, fmt.Errorf(
+	if cfg.TLSSkipVerify && (cfg.RootCAs != nil || len(cfg.RootCAPEM) > 0 || tlsRootCAs) {
+		return Config{}, fmt.Errorf(
 			"%w: TLSSkipVerify cannot be combined with a custom root CA pool: "+
 				"a trust store has no effect when verification is disabled",
 			ErrInvalidConfig,
@@ -353,21 +471,13 @@ func New(cfg Config) (*Client, error) {
 	if cfg.RootCAs == nil && len(cfg.RootCAPEM) > 0 {
 		pool, err := rootCertPool(cfg.RootCAPEM)
 		if err != nil {
-			return nil, err
+			return Config{}, err
 		}
 
 		cfg.RootCAs = pool
 	}
 
-	return &Client{
-		baseURL:   baseURL,
-		username:  cfg.Username,
-		password:  cfg.Password,
-		auth:      cfg.Auth,
-		userAgent: cmp.Or(strings.TrimSpace(cfg.UserAgent), defaultUserAgent()),
-		http:      newHTTPClient(cfg),
-		retry:     normalizeRetryPolicy(cfg.Retry),
-	}, nil
+	return cfg, nil
 }
 
 // authModeName returns the configuration-field spelling of an [AuthMode].
@@ -377,6 +487,12 @@ func authModeName(mode AuthMode) string {
 		return "AuthBasic"
 	case AuthNTLM:
 		return "AuthNTLM"
+	case AuthUsernamePassword:
+		return "AuthUsernamePassword"
+	case AuthDigest:
+		return "AuthDigest"
+	case AuthKerberos:
+		return "AuthKerberos"
 	default:
 		return "AuthAuto"
 	}

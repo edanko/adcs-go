@@ -1,0 +1,157 @@
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://www.w3.org/2005/08/addressing">
+  <s:Header>
+    <a:Action s:mustUnderstand="1">http://schemas.microsoft.com/windows/pki/2009/01/enrollmentpolicy/IPolicy/GetPoliciesResponse</a:Action>
+    <a:RelatesTo>urn:uuid:00000000-0000-0000-0000-000000000000</a:RelatesTo>
+  </s:Header>
+  <s:Body>
+    <GetPoliciesResponse xmlns="http://schemas.microsoft.com/windows/pki/2009/01/enrollmentpolicy">
+      <response>
+        <policyID>{11111111-2222-3333-4444-555555555555}</policyID>
+        <policyFriendlyName xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+        <nextUpdateHours>8</nextUpdateHours>
+        <policiesNotChanged xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+        <policies>
+          <policy>
+            <policyOIDReference>0</policyOIDReference>
+            <cAs>
+              <cAReference>0</cAReference>
+            </cAs>
+            <attributes>
+              <commonName>WebServer</commonName>
+              <policySchema>1</policySchema>
+              <certificateValidity>
+                <validityPeriodSeconds>63072000</validityPeriodSeconds>
+                <renewalPeriodSeconds>3628800</renewalPeriodSeconds>
+              </certificateValidity>
+              <permission>
+                <enroll>true</enroll>
+                <autoEnroll>false</autoEnroll>
+              </permission>
+              <privateKeyAttributes>
+                <minimalKeyLength>2048</minimalKeyLength>
+                <keySpec>1</keySpec>
+                <keyUsageProperty>160</keyUsageProperty>
+                <permissions xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <algorithmOIDReference xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <cryptoProviders>
+                  <provider>Microsoft Enhanced Cryptographic Provider v1.0</provider>
+                  <provider>Microsoft Base Cryptographic Provider v1.0</provider>
+                </cryptoProviders>
+              </privateKeyAttributes>
+              <revision>
+                <majorRevision>4</majorRevision>
+                <minorRevision>1</minorRevision>
+              </revision>
+              <supersededPolicies xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <privateKeyFlags>16</privateKeyFlags>
+              <subjectNameFlags>1</subjectNameFlags>
+              <enrollmentFlags>0</enrollmentFlags>
+              <generalFlags>66113</generalFlags>
+              <hashAlgorithmOIDReference xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <rARequirements xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <keyArchivalAttributes xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <extensions>
+                <extension>
+                  <oIDReference>1</oIDReference>
+                  <critical>false</critical>
+                  <value>HhoAVwBlAGIAUwBlAHIAdgBlAHIA</value>
+                </extension>
+                <extension>
+                  <oIDReference>2</oIDReference>
+                  <critical>true</critical>
+                  <value>MAoGCCsGAQUFBwMB</value>
+                </extension>
+              </extensions>
+            </attributes>
+          </policy>
+          <policy>
+            <policyOIDReference>3</policyOIDReference>
+            <cAs>
+              <cAReference>0</cAReference>
+            </cAs>
+            <attributes>
+              <commonName>User</commonName>
+              <policySchema>2</policySchema>
+              <certificateValidity>
+                <validityPeriodSeconds>31536000</validityPeriodSeconds>
+                <renewalPeriodSeconds>1814400</renewalPeriodSeconds>
+              </certificateValidity>
+              <permission>
+                <enroll>false</enroll>
+                <autoEnroll>true</autoEnroll>
+              </permission>
+              <privateKeyAttributes>
+                <minimalKeyLength>3072</minimalKeyLength>
+                <keySpec xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <keyUsageProperty xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <permissions xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <algorithmOIDReference xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+                <cryptoProviders xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              </privateKeyAttributes>
+              <revision>
+                <majorRevision>3</majorRevision>
+                <minorRevision xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              </revision>
+              <supersededPolicies xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <privateKeyFlags xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <subjectNameFlags xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <enrollmentFlags xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <generalFlags xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <hashAlgorithmOIDReference xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <rARequirements xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <keyArchivalAttributes xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+              <extensions xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+            </attributes>
+          </policy>
+        </policies>
+      </response>
+      <cAs>
+        <cA>
+          <uris>
+            <cAURI>
+              <clientAuthentication>2</clientAuthentication>
+              <uri>https://ca.example.com/ca-ca_CES_Kerberos/service.svc/CES</uri>
+              <priority>1</priority>
+              <renewalOnly>false</renewalOnly>
+            </cAURI>
+            <cAURI>
+              <clientAuthentication>4</clientAuthentication>
+              <uri>https://ca.example.com/ca-ca_CES_UsernamePassword/service.svc/CES</uri>
+              <priority>2</priority>
+              <renewalOnly>true</renewalOnly>
+            </cAURI>
+          </uris>
+          <certificate>{{CA_CERTIFICATE_BASE64}}</certificate>
+          <enrollPermission>true</enrollPermission>
+          <cAReferenceID>0</cAReferenceID>
+        </cA>
+      </cAs>
+      <oIDs>
+        <oID>
+          <value>1.3.6.1.4.1.311.21.8.1.1.1.1.1.1.1.16</value>
+          <group>9</group>
+          <oIDReferenceID>0</oIDReferenceID>
+          <defaultName>WebServer</defaultName>
+        </oID>
+        <oID>
+          <value>1.3.6.1.4.1.311.20.2</value>
+          <group>6</group>
+          <oIDReferenceID>1</oIDReferenceID>
+          <defaultName>Certificate Template Name</defaultName>
+        </oID>
+        <oID>
+          <value>2.5.29.15</value>
+          <group>6</group>
+          <oIDReferenceID>2</oIDReferenceID>
+          <defaultName>Key Usage</defaultName>
+        </oID>
+        <oID>
+          <value>1.3.6.1.4.1.311.21.8.1.1.1.1.1.1.1.1</value>
+          <group>9</group>
+          <oIDReferenceID>3</oIDReferenceID>
+          <defaultName>User</defaultName>
+        </oID>
+      </oIDs>
+    </GetPoliciesResponse>
+  </s:Body>
+</s:Envelope>

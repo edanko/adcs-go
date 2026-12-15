@@ -201,13 +201,15 @@ what it really is.
 | `make cover` | `CI` → coverage floor (same 90%, same command) |
 | `make build` | `CI` → CLI build smoke test |
 | `make security` | `Security` → govulncheck + gosec |
-| `make test-integration` | manual only; skips with a message unless `ADCS_URL`, `ADCS_USERNAME` and `ADCS_PASSWORD` are all set |
+| `make test-integration` | manual only; skips with a message unless `ADCS_USERNAME`, `ADCS_PASSWORD` and at least one of `ADCS_URL`, `ADCS_CEP_URL`, `ADCS_CES_URL`, `ADCS_CEP_USERNAME_URL`, `ADCS_CES_USERNAME_URL` are set |
 | `make check` | `make tidy fmt vet lint test` |
 | `make all` | `check` + `cover` + `security` |
 
 `make test-integration` fails on a *partially* configured environment (for
-example `ADCS_URL` set but no credentials) instead of silently skipping, so a
-misconfigured run is visible.
+example `ADCS_URL` set but no credentials, or credentials without any endpoint)
+instead of silently skipping, so a misconfigured run is visible. The three
+endpoint variables are independent because a deployment may expose web
+enrollment, the policy service, or the enrollment service in any combination.
 
 ## What the pipeline does not prove
 

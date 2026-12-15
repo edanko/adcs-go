@@ -30,14 +30,16 @@ var (
 	// saying so.
 	ErrUnauthorized = errors.New("adcs: unauthorized")
 	// ErrRequestDenied reports that the certificate authority refused the
-	// request. The disposition message explains why.
+	// request, over the web-enrollment pages or over the enrollment web service.
+	// The disposition message explains why.
 	ErrRequestDenied = errors.New("adcs: certificate request denied")
 	// ErrNotFound reports that the server has no such resource, for example a
 	// request id the certificate authority does not know.
 	ErrNotFound = errors.New("adcs: request not found")
 	// ErrUnexpectedResponse reports a response the client could not make sense
-	// of: an unexpected status code, a body that is too large, or a server-side
-	// failure page.
+	// of: an unexpected status code, a body that is too large, a server-side
+	// failure page, or a SOAP answer that is neither the expected element nor a
+	// fault.
 	ErrUnexpectedResponse = errors.New("adcs: unexpected server response")
 )
 
@@ -88,6 +90,10 @@ func (e *HTTPError) Unwrap() error {
 // DispositionError reports a request the certificate authority answered without
 // issuing a certificate: it was denied, the client was not authorized, or the
 // server failed while processing it.
+//
+// It is reported for the web-enrollment pages and for a SOAP fault of the
+// enrollment web service, so a caller branches on it identically whichever
+// protocol refused the request.
 //
 // It carries everything the server reported, so a caller that logs the error
 // does not need the [Response] that would otherwise describe the same page.

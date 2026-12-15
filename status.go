@@ -3,10 +3,11 @@ package adcs
 import "fmt"
 
 // Status is the outcome of a certificate request, as reported by the enrollment
-// server page that answers it.
+// server that answers it: the HTML page of web enrollment, or the disposition
+// message of the enrollment web service.
 //
-// The zero value, [StatusUnknown], means the page carried none of the markers a
-// status is derived from. A client that receives it must not assume success.
+// The zero value, [StatusUnknown], means the answer carried none of the markers
+// a status is derived from. A client that receives it must not assume success.
 type Status int
 
 // Request statuses reported by the enrollment server.

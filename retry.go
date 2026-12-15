@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -72,30 +71,6 @@ func normalizeRetryPolicy(policy RetryPolicy) retryPolicy {
 		initialBackoff: cmp.Or(policy.InitialBackoff, defaultRetryBackoff),
 		maxBackoff:     maxBackoff,
 	}
-}
-
-// retryDelay returns the wait before the attempt that follows the given failed
-// attempt, or the delay the server asked for when it sent one.
-//
-// The exponential schedule is jittered within its lower half so that a fleet of
-// clients failing at the same moment does not retry in lockstep.
-func (c *Client) retryDelay(attempt int, hint time.Duration) time.Duration {
-	if hint > 0 {
-		return min(hint, maxRetryAfter)
-	}
-
-	delay := c.retry.initialBackoff << min(attempt-1, maxBackoffShift)
-
-	if delay <= 0 || delay > c.retry.maxBackoff {
-		delay = c.retry.maxBackoff
-	}
-
-	half := delay / 2
-	if half > 0 {
-		delay = half + rand.N(half) //nolint:gosec // jitter, not a security decision.
-	}
-
-	return delay
 }
 
 // retryAfterDelay returns the delay the server asked for, if any.

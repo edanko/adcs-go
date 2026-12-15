@@ -1,0 +1,25 @@
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://www.w3.org/2005/08/addressing">
+  <s:Header>
+    <a:Action s:mustUnderstand="1">http://schemas.microsoft.com/windows/pki/2009/01/enrollment/RequestSecurityTokenCertificateEnrollmentWSDetailFault</a:Action>
+    <a:RelatesTo>urn:uuid:00000000-0000-0000-0000-000000000000</a:RelatesTo>
+  </s:Header>
+  <s:Body>
+    <s:Fault>
+      <s:Code>
+        <s:Value>s:Receiver</s:Value>
+      </s:Code>
+      <s:Reason>
+        <s:Text xml:lang="en-US">Denied by Policy Module  0x80094800, The request was for a certificate template that is not supported by the Active Directory Certificate Services policy: NoSuchTemplate.&#xD;
+</s:Text>
+      </s:Reason>
+      <s:Detail>
+        <CertificateEnrollmentWSDetail xmlns="http://schemas.microsoft.com/windows/pki/2009/01/enrollment" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <BinaryResponse xsi:nil="true" />
+          <ErrorCode>-2146875392</ErrorCode>
+          <InvalidRequest>true</InvalidRequest>
+          <RequestID>9</RequestID>
+        </CertificateEnrollmentWSDetail>
+      </s:Detail>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>
