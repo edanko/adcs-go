@@ -444,8 +444,9 @@ func readDERValue(data []byte) (derTLV, []byte) {
 		}
 
 		length = 0
-		for i := range count {
-			length = length<<8 | int(data[offset+i])
+		// #nosec G602 -- the check above bounds offset+count by len(data).
+		for _, octet := range data[offset : offset+count] {
+			length = length<<8 | int(octet)
 		}
 
 		offset += count
