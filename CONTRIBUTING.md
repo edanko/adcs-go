@@ -48,7 +48,7 @@ go mod download
 | `make lint` | `golangci-lint run ./...`. |
 | `make test` | `go test -race -shuffle=on ./...`. |
 | `make cover` | Tests with coverage profiles (`coverage.out`, `coverage-lib.out`); prints the library total and fails below the 90% floor. |
-| `make test-integration` | Live-CA integration test: skips (exit 0) when all `ADCS_*` variables are unset, fails listing what is missing when only some are set. |
+| `make test-integration` | Live-CA integration tests: skips (exit 0) when all `ADCS_*` variables are unset, fails listing what is missing when only some are set. |
 | `make security` | `govulncheck` and `gosec`. |
 | `make build` | Build the CLI into `out/adcscli`, statically linked and stripped. |
 | `make check` | tidy, fmt, vet, lint and test. |
@@ -81,15 +81,39 @@ a real CA.
 go test -race ./...
 ```
 
-The integration test lives behind the `integration` build tag. It submits a real
-request to a real CA and therefore needs a lab installation, not production.
-Configuration comes from the environment:
+The integration tests live behind the `integration` build tag. They talk to a
+real CA and therefore need a lab installation, not production. Configuration
+comes from the environment:
 
 ```sh
+# Web enrollment (the pages under /certsrv/); read-only.
 export ADCS_URL="https://ca.example.com/certsrv/"
+
+# Policy service (MS-XCEP); read-only.
+export ADCS_CEP_URL="https://ca.example.com/ADPolicyProvider_CEP_Kerberos/service.svc/CEP"
+
+# Enrollment service (MS-WSTEP). The default checks read only; ADCS_CES_ENROLL
+# makes the test submit a request, which creates one on the CA.
+export ADCS_CES_URL="https://ca.example.com/ca-ca_CES_Kerberos/service.svc/CES"
+export ADCS_CES_REQUEST_ID=""             # optional, check this request
+export ADCS_CES_ENROLL=""                 # optional, "1" submits a request
+export ADCS_CES_TEMPLATE="WebServer"      # optional, default WebServer
+
+# SCEP/NDES. The live test enrolls when ADCS_SCEP_CHALLENGE carries the
+# challenge password the NDES admin page displays; without it the test skips.
+export ADCS_SCEP_URL="https://ca.example.com/certsrv/mscep/mscep.dll"
+export ADCS_SCEP_CHALLENGE="changeme"
+
+# Certificate authentication and key-based renewal.
+export ADCS_CLIENT_CERT="/path/to/client.pem"
+export ADCS_CLIENT_KEY="/path/to/client.key"
+export ADCS_CEP_CERTIFICATE_URL="https://ca.example.com/KeyBasedRenewal_ADPolicyProvider_CEP_Certificate/service.svc/CEP"
+export ADCS_CES_CERTIFICATE_URL="https://ca.example.com/ca-ca_CES_Certificate/service.svc/CES"
+export ADCS_CES_RENEWAL_URL="https://ca.example.com/ca-ca_CES_KeyBasedRenewal/service.svc/CES"
+
 export ADCS_USERNAME="EXAMPLE\\svc-adcs"
 export ADCS_PASSWORD="changeme"
-export ADCS_TEMPLATE="WebServer"          # optional
+export ADCS_TEMPLATE="WebServer"          # optional, web-enrollment template
 export ADCS_INSECURE="false"              # optional, never in production
 export ADCS_ROOT_CA="/path/to/root.pem"   # optional, trust this CA instead
 
@@ -98,9 +122,12 @@ go test -tags=integration ./...
 make test-integration
 ```
 
-The test skips when `ADCS_URL` is unset, so it is harmless in a default suite.
-`make test-integration` exits 0 when all three required variables are unset and
-exits 1 with the missing names when the configuration is partial.
+Each test skips when its own endpoint variable is unset, so the suite is harmless
+in a default run and a deployment that exposes only one protocol still tests
+that one. `make test-integration` exits 0 when no `ADCS_*` variable is set and
+exits 1 with the missing names when the configuration is partial: a web or SOAP
+endpoint needs `ADCS_USERNAME` and `ADCS_PASSWORD`, while `ADCS_SCEP_URL` is
+enough on its own because SCEP enrollment authenticates with its challenge.
 `ADCS_INSECURE` and `ADCS_ROOT_CA` are alternatives: use the root certificate of
 the lab CA rather than disabling verification.
 

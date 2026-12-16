@@ -69,22 +69,12 @@ const (
 type Client struct {
 	// baseURL is the normalized enrollment URL, without a trailing slash.
 	baseURL string
-	// username and password authenticate every request.
-	username string
-	password string
+	// core carries the HTTP client, the retry policy and the credentials, which
+	// every protocol of this package shares.
+	core
 	// auth is the selected authentication mode.
 	auth AuthMode
-	// userAgent is the User-Agent header of every request.
-	userAgent string
-	// http performs the requests.
-	http *http.Client
-	// retry is the normalized retry policy.
-	retry retryPolicy
 }
-
-// requestBuilder builds a fresh request for one attempt. A retried request has
-// to be rebuilt because its body has already been consumed.
-type requestBuilder func(ctx context.Context) (*http.Request, error)
 
 // SubmitRequest submits a PKCS#10 certificate signing request for the named
 // template and reports what the certificate authority decided.
@@ -317,42 +307,11 @@ func (c *Client) endpoint(path string, query url.Values) string {
 	return target
 }
 
-// newRequest builds one request, carrying the User-Agent and the credentials.
-//
-// The credentials are always set as Basic authentication, even when NTLM is
-// negotiated: the negotiator reads them from that header to run the exchange.
-func (c *Client) newRequest(
-	ctx context.Context,
-	method string,
-	target string,
-	body io.Reader,
-) (*http.Request, error) {
-	request, err := http.NewRequestWithContext(ctx, method, target, body)
-	if err != nil {
-		return nil, fmt.Errorf("adcs: build %s request for %q: %w", method, target, err)
-	}
-
-	request.Header.Set("User-Agent", c.userAgent)
-
-	if c.username != "" {
-		request.SetBasicAuth(c.username, c.password)
-	}
-
-	return request, nil
-}
-
 // get performs a GET and returns the response body.
 func (c *Client) get(ctx context.Context, operation, target string) ([]byte, error) {
-	response, err := c.doRetry(ctx, operation, func(ctx context.Context) (*http.Request, error) {
-		return c.newRequest(ctx, http.MethodGet, target, nil)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = response.Body.Close() }()
-
-	return readResponseBody(response.Body)
+	return c.retrieve(ctx, operation, func(ctx context.Context) (*http.Request, error) {
+		return c.newAuthRequest(ctx, http.MethodGet, target, nil)
+	}, true)
 }
 
 // getPEM performs a GET whose body is returned as PEM with the given block type.
@@ -388,7 +347,7 @@ func (c *Client) post(
 	encoded := form.Encode()
 
 	build := func(ctx context.Context) (*http.Request, error) {
-		request, err := c.newRequest(ctx, http.MethodPost, target, strings.NewReader(encoded))
+		request, err := c.newAuthRequest(ctx, http.MethodPost, target, strings.NewReader(encoded))
 		if err != nil {
 			return nil, err
 		}
@@ -398,89 +357,7 @@ func (c *Client) post(
 		return request, nil
 	}
 
-	send := c.doOnce
-	if retryable {
-		send = c.doRetry
-	}
-
-	response, err := send(ctx, operation, build)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = response.Body.Close() }()
-
-	return readResponseBody(response.Body)
-}
-
-// doOnce performs exactly one attempt.
-func (c *Client) doOnce(
-	ctx context.Context,
-	operation string,
-	build requestBuilder,
-) (*http.Response, error) {
-	response, err := c.roundTrip(ctx, build)
-	if err != nil {
-		return nil, wrapOperation(operation, err)
-	}
-
-	return response, nil
-}
-
-// doRetry performs up to the configured number of attempts, waiting between
-// them, until the request succeeds, the failure is not retryable, or ctx is
-// done.
-func (c *Client) doRetry(
-	ctx context.Context,
-	operation string,
-	build requestBuilder,
-) (*http.Response, error) {
-	for attempt := 1; ; attempt++ {
-		response, err := c.roundTrip(ctx, build)
-		if err == nil {
-			return response, nil
-		}
-
-		if attempt >= c.retry.maxAttempts || ctx.Err() != nil || !isRetryable(err) {
-			return nil, wrapOperation(operation, err)
-		}
-
-		if sleepErr := sleepContext(ctx, c.retryDelay(attempt, retryAfterDelay(err))); sleepErr != nil {
-			return nil, wrapOperation(operation, sleepErr)
-		}
-	}
-}
-
-// roundTrip performs one HTTP exchange and turns a non-success response into an
-// [HTTPError].
-func (c *Client) roundTrip(ctx context.Context, build requestBuilder) (*http.Response, error) {
-	request, err := build(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller wraps transport errors.
-	}
-
-	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-		return response, nil
-	}
-
-	defer func() { _ = response.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes))
-	if readErr != nil {
-		body = nil
-	}
-
-	return nil, &HTTPError{
-		StatusCode: response.StatusCode,
-		Status:     response.Status,
-		Body:       summarizeErrorBody(body),
-		retryAfter: parseRetryAfter(response.Header.Get("Retry-After")),
-	}
+	return c.retrieve(ctx, operation, build, retryable)
 }
 
 // readResponseBody reads at most maxResponseBytes from a response body.

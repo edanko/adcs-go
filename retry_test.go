@@ -15,7 +15,10 @@ import (
 func TestParseRetryAfter(t *testing.T) {
 	t.Parallel()
 
-	future := time.Now().Add(3 * time.Second).UTC().Format(http.TimeFormat)
+	// http.TimeFormat truncates to whole seconds and the subtests run after this
+	// value is formatted, so the margin has to be wide enough that the clock
+	// crossing a second boundary cannot turn a future date into a past one.
+	future := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
 	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
 
 	tests := map[string]struct {
@@ -31,7 +34,7 @@ func TestParseRetryAfter(t *testing.T) {
 		"garbage":     {value: "soon", want: 0},
 		"huge":        {value: "10000000000", want: maxRetryAfter, exact: true},
 		"past date":   {value: past, want: 0},
-		"future date": {value: future, want: time.Second, exact: false},
+		"future date": {value: future, want: 30 * time.Minute, exact: false},
 	}
 
 	for name, test := range tests {
