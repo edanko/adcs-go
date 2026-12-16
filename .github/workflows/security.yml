@@ -39,7 +39,7 @@ jobs:
       # The action checks the repository out itself (repo-checkout: true) and
       # installs the requested Go toolchain, so no setup steps are needed.
       - name: Run govulncheck
-        uses: golang/govulncheck-action@v1
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
         with:
           # Match the go.mod floor: a vulnerability that only exists when much
           # newer standard-library APIs are used is not this module's problem.
@@ -55,14 +55,14 @@ jobs:
       security-events: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # gosec loads and type-checks the package graph itself, so it runs the
       # toolchain declared in go.mod. The runner image's preinstalled Go is not
       # guaranteed to be new enough for a `go 1.27` module, and a version error
       # here would look like a scan failure.
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -72,7 +72,7 @@ jobs:
       # only acceptable because the next two steps guarantee a finding is never
       # silently invisible: either it uploads, or the job fails.
       - name: Run gosec
-        uses: securego/gosec@v2.30.0
+        uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
           args: "-no-fail -fmt sarif -out gosec.sarif ./..."
 
@@ -82,7 +82,7 @@ jobs:
           vars.ENABLE_CODE_SCANNING == 'true') &&
           (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: gosec.sarif
 
@@ -132,19 +132,19 @@ jobs:
       actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # The Go autobuilder needs a toolchain that satisfies the module's `go`
       # directive; installing it explicitly keeps the build deterministic
       # instead of relying on whatever the runner image ships.
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: go
           config-file: .github/codeql/codeql-config.yml
@@ -152,7 +152,7 @@ jobs:
       # Autobuild is enough for a plain go build; no custom build steps are
       # needed, and letting CodeQL own the build keeps its database consistent.
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v4
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
 
       - name: Analyze
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
