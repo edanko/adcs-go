@@ -219,6 +219,12 @@ Afterwards verify, in this order:
 4. the README badges resolve (CI, Go Reference, Go version, license, Go Report
    Card) — they are dead links until the release and the first CI run exist.
 
+Releases after the first follow the same sequence: stamp the CHANGELOG's
+`Unreleased` heading with the new version and date (and move the `Unreleased`
+comparison link), get the change merged to `main`, wait for the CI run on that
+commit, then tag and push. `v1.1.0` is the first of those: the CEP, CES and
+SCEP clients with key-based renewal and every authentication mode.
+
 ## Running the integration test against a lab CA
 
 The integration tests are behind the `integration` build tag, and each skips when

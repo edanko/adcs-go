@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+Nothing yet. Changes for the next release are added here.
+
+## [1.1.0] - 2026-12-16
+
 ### Added
 
 - **SCEP/NDES enrollment is verified end to end.** `NewSCEPClient` and
@@ -467,5 +471,6 @@ changelog; formatting only.
 Legacy releases at `github.com/jimmypw/adcs` were untracked in the changelog.
 See the upstream git history.
 
-[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/edanko/adcs-go/releases/tag/v1.1.0
 [1.0.0]: https://github.com/edanko/adcs-go/releases/tag/v1.0.0
