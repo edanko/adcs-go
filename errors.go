@@ -31,7 +31,9 @@ var (
 	ErrUnauthorized = errors.New("adcs: unauthorized")
 	// ErrRequestDenied reports that the certificate authority refused the
 	// request, over the web-enrollment pages or over the enrollment web service.
-	// The disposition message explains why.
+	// The disposition message explains why. A SCEP CertRep reports a refusal as
+	// [StatusError] in a [SCEPResponse] instead, with [SCEPResponse.FailReason]
+	// explaining why.
 	ErrRequestDenied = errors.New("adcs: certificate request denied")
 	// ErrNotFound reports that the server has no such resource, for example a
 	// request id the certificate authority does not know.
@@ -92,8 +94,8 @@ func (e *HTTPError) Unwrap() error {
 // server failed while processing it.
 //
 // It is reported for the web-enrollment pages and for a SOAP fault of the
-// enrollment web service, so a caller branches on it identically whichever
-// protocol refused the request.
+// enrollment web service. A SCEP CertRep carries its refusal as a
+// [SCEPResponse] with [StatusError] instead; [SCEPResponse.FailReason] names it.
 //
 // It carries everything the server reported, so a caller that logs the error
 // does not need the [Response] that would otherwise describe the same page.

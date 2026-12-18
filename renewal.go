@@ -12,13 +12,12 @@ import (
 	"fmt"
 )
 
-// Object identifiers of the CMS and CMC structures a key-based renewal carries.
+// Object identifiers of the structures a key-based renewal carries.
 //
-// A certificate enrollment service accepts a renewal only as a CMS SignedData
-// whose content is a CMC Full PKI Request, signed with the key of the
-// certificate being renewed. The identifiers below are the ones RFC 5652 and
-// RFC 5272 assign to those layers; the service rejects anything else with
-// "BinarySecurityToken.ValueType ... #PKCS10. It must be ... #PKCS7".
+// A certificate enrollment service accepts a renewal as a PKCS#7 v1.5
+// SignedData whose content is the PKCS#10 (id-data), signed directly over the
+// content with the key of the certificate being renewed. A plain PKCS#10 is
+// refused with "BinarySecurityToken.ValueType ... #PKCS10. It must be ... #PKCS7".
 var (
 	oidCMSSignedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
 	// oidRenewalCertificateAttr is szOID_RENEWAL_CERTIFICATE, Microsoft's
@@ -145,17 +144,18 @@ func (c *EnrollmentClient) Renew(
 	return responseFromMessage(message, 0)
 }
 
-// buildRenewalEnvelope builds the CMS SignedData that carries a renewal.
+// buildRenewalEnvelope builds the PKCS#7 SignedData that carries a renewal.
 //
-// The layers, from the outside in, are the ones MS-WSTEP expects:
+// The layers, from the outside in, are the ones a key-based-renewal CES accepts:
 //
 //	ContentInfo(id-signedData)
-//	  SignedData(certificates = the old certificate, signer = the old key)
-//	    encapContentInfo(id-cmc) = CMC Full PKI Request
-//	      PKIData(reqSequence = TaggedRequest(tcr)[TaggedCertificationRequest(csr)])
+//	  SignedData(version 1, certificates = the old certificate, signer = the old key)
+//	    encapContentInfo(id-data) = the PKCS#10
 //
-// The old certificate travels in the SignedData so the service can identify the
-// certificate being renewed from the signature it verifies.
+// The signature covers the content directly and carries no signed attributes,
+// the shape Windows CertEnroll produces. The old certificate travels in the
+// certificates set so the service can verify the signature against it; the
+// request's szOID_RENEWAL_CERTIFICATE attribute names the certificate replaced.
 func buildRenewalEnvelope(csrDER []byte, renewal Renewal) ([]byte, error) {
 	// The service accepts the PKCS#7 v1.5 shape that CertEnroll itself produces
 	// for a key-based renewal: a SignedData whose content is the PKCS#10 (not a

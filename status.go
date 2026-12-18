@@ -2,9 +2,9 @@ package adcs
 
 import "fmt"
 
-// Status is the outcome of a certificate request, as reported by the enrollment
-// server that answers it: the HTML page of web enrollment, or the disposition
-// message of the enrollment web service.
+// Status is the outcome of a certificate request, as reported by the server
+// that answers it: the HTML page of web enrollment, the disposition message of
+// the enrollment web service, or the pkiStatus of a SCEP CertRep.
 //
 // The zero value, [StatusUnknown], means the answer carried none of the markers
 // a status is derived from. A client that receives it must not assume success.
