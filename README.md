@@ -43,7 +43,10 @@ exposes them.
   the templates the caller may enroll, their OIDs and flags, and the certificate
   authorities that issue them, each with its CES endpoints, priority and
   accepted authentication modes. `GetPoliciesSince` reports an unchanged
-  collection so a caller can cache it.
+  collection so a caller can cache it. `PolicyResponse.FindPolicy` picks a
+  template and `EnrollmentPolicy.SelectEndpoint` (or
+  `SelectRenewalEndpoint`) chooses the endpoint that accepts the client's
+  authentication, so callers do not reimplement the selection rules.
 - **Enrolls over MS-WSTEP** (`EnrollmentClient`): `SubmitRequest` sends a CSR
   for a template to the CES endpoint and maps the answer onto the existing
   `Status` values; the issued certificate and its `PKCS#7` chain come back in
@@ -53,10 +56,12 @@ exposes them.
   requires — the request names the old certificate in its
   `szOID_RENEWAL_CERTIFICATE` attribute and is signed by the key of the
   certificate being renewed, never transmitted — and send it with the
-  `#PKCS7` token value type. A live CA accepts the request and issues the
-  renewed certificate (`TestIntegrationCESRenew`); the CSR must already use the
-  key of the certificate being renewed, and the template must match it. The
-  deployment additionally needs its server-side key-based-renewal configuration.
+  `#PKCS7` token value type. `Renewal.CSR` builds the request from the
+  certificate being replaced, using its subject and requestable extensions. A
+  live CA accepts the request and issues the renewed certificate
+  (`TestIntegrationCESRenew`); a caller-supplied CSR must use the key of the
+  certificate being renewed, and the template must match it. The deployment
+  additionally needs its server-side key-based-renewal configuration.
 - Lists the available templates with their enrollment settings parsed into typed
   values: key spec, key flags, enrollment flags, private-key flags, subject
   flags, RA signature count, crypto providers and the certificate-type extension.
@@ -76,7 +81,8 @@ exposes them.
   propagate to the HTTP request.
 - Returns sentinel errors for `errors.Is` and typed `*HTTPError` /
   `*DispositionError` values for `errors.As`, so callers never match on strings.
-  A SOAP fault is mapped onto the same values.
+  A SOAP fault and a SCEP refusal are mapped onto the same values; a policy
+  with no usable endpoint is `ErrNoEndpoint`.
 - Is safe for concurrent use: one client, one transport, no per-request state.
 - Exports no interfaces, so a caller declares the narrow interface it needs and
   the package keeps its freedom to add methods.
@@ -121,10 +127,12 @@ each as a full `Config.BaseURL`.
    its CES endpoints with a priority, a renewal-only flag and the authentication
    modes each accepts. `GetPoliciesSince` asks only for changes since a policy
    time the caller already holds.
-2. **Choose an endpoint.** Pick the highest-priority CES URI that is not
-   renewal-only and accepts an authentication the client can satisfy. Do not
-   derive it from the CA host name: it is deployment-specific, and CEP is the
-   supported source.
+2. **Choose an endpoint.** `FindPolicy` picks the template and `SelectEndpoint`
+   picks the highest-priority CES URI of its authorities that is not
+   renewal-only and accepts the authentication the client can present (a
+   renewal uses `SelectRenewalEndpoint`, which prefers the renewal-only
+   endpoint). Do not derive it from the CA host name: it is deployment-specific,
+   and CEP is the supported source.
 3. **Enroll.** `NewEnrollmentClient` takes that CES URI as its `BaseURL`.
    `SubmitRequest(ctx, csr, template)` sends the CSR (or `Renew` sends a
    PKCS#7 renewal for an existing certificate) and classifies the
@@ -292,39 +300,18 @@ func run() error {
 		return fmt.Errorf("get enrollment policies: %w", err)
 	}
 
-	var (
-		template string
-		cesURL   string
-		best     adcs.CertificateAuthorityURI
-		found    bool
-	)
-
-	for _, policy := range policies.Policies {
-		if policy.Name != "WebServer" || !policy.Enroll {
-			continue
-		}
-
-		template = policy.Name
-
-		for _, authority := range policy.Authorities {
-			for _, uri := range authority.URIs {
-				if uri.RenewalOnly || uri.ClientAuthentication&adcs.ClientAuthenticationKerberos == 0 {
-					continue
-				}
-
-				if !found || uri.Priority < best.Priority {
-					best = uri
-					found = true
-				}
-			}
-		}
+	webServer, ok := policies.FindPolicy("WebServer")
+	if !ok {
+		return errors.New("the policy service does not publish WebServer")
 	}
 
-	if template == "" || !found {
-		return errors.New("no usable WebServer policy was found")
+	// Choose the endpoint of the authorities that grant enrollment permission
+	// and accepts the authentication this config presents (NTLM, which a
+	// transport-Kerberos endpoint accepts).
+	endpoint, err := webServer.SelectEndpoint(cfg)
+	if err != nil {
+		return fmt.Errorf("select a CES endpoint: %w", err)
 	}
-
-	cesURL = best.URL
 
 	// Enroll through the CES endpoint the policy named.
 	csr, err := os.ReadFile("device.csr")
@@ -333,14 +320,14 @@ func run() error {
 	}
 
 	enrollmentCfg := cfg
-	enrollmentCfg.BaseURL = cesURL
+	enrollmentCfg.BaseURL = endpoint.URL
 
 	enrollmentClient, err := adcs.NewEnrollmentClient(enrollmentCfg)
 	if err != nil {
 		return fmt.Errorf("create enrollment client: %w", err)
 	}
 
-	resp, err := enrollmentClient.SubmitRequest(ctx, csr, template)
+	resp, err := enrollmentClient.SubmitRequest(ctx, csr, webServer.Name)
 	if err != nil {
 		// A denial is a *DispositionError carrying the CA's reason.
 		return fmt.Errorf("submit request: %w", err)
@@ -798,8 +785,11 @@ SignedData), posts it to `PKIOperation`, and parses the CertRep.
 the enrollment carries the one-time-ish challenge password the registration
 authority issues, which the NDES admin page (`/certsrv/mscep_admin/`) displays.
 Pending requests report `StatusPending` and carry the SCEP transaction ID, which
-`Poll` presents again as a GetCertInitial message to collect the certificate
-once the CA has decided.
+`Poll` presents again with the same CSR as a GetCertInitial message to collect
+the certificate once the CA has decided. A refused CertRep is a
+`*DispositionError` wrapping `ErrRequestDenied`, as it is for the other
+protocols, with the CertRep's `failInfo` as its `Message` and transaction ID as
+its `TransactionID`.
 
 Two details are what a real NDES accepts: the inner content of the PKCSReq is
 the raw PKCS#10 (a nested SignedData makes NDES answer "cannot decode an X509
@@ -824,10 +814,14 @@ Three details make the document a renewal rather than a new request:
   document is rejected with `ASN1 bad tag value`;
 - the signature covers the content directly, with no signed attributes.
 
-The request must use the key of the certificate being renewed and the template
-must match it, so a renewal into a different template is refused as a template
-conflict. The token is also sent as a WS-Security X.509
-`BinarySecurityToken`, and the connection authenticates with that certificate.
+`Renewal.CSR` builds the request from the certificate being replaced: its
+subject, the extensions a renewal repeats (key usage, subject alternative name,
+extended key usage and the certificate template name), and the
+`szOID_RENEWAL_CERTIFICATE` attribute, signed with its key. The request must use
+the key of the certificate being renewed and the template must match it, so a
+renewal into a different template is refused as a template conflict. The token
+is also sent as a WS-Security X.509 `BinarySecurityToken`, and the connection
+authenticates with that certificate.
 
 ```go
 package main
@@ -869,9 +863,13 @@ func run() error {
 		return fmt.Errorf("the private key of device.pem cannot sign")
 	}
 
-	csr, err := os.ReadFile("device.csr")
+	// The renewal object names the certificate and carries its key; CSR builds
+	// the request that renews it.
+	renewal := adcs.Renewal{Certificate: certificate, PrivateKey: signer}
+
+	csr, err := renewal.CSR()
 	if err != nil {
-		return fmt.Errorf("read the new CSR: %w", err)
+		return fmt.Errorf("build the renewal request: %w", err)
 	}
 
 	client, err := adcs.NewEnrollmentClient(adcs.Config{
@@ -885,10 +883,7 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	response, err := client.Renew(ctx, csr, "WebServer", adcs.Renewal{
-		Certificate: certificate,
-		PrivateKey:  signer,
-	})
+	response, err := client.Renew(ctx, csr, "WebServer", renewal)
 	if err != nil {
 		return fmt.Errorf("renew certificate: %w", err)
 	}

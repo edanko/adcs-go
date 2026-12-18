@@ -10,6 +10,65 @@ and this project adheres to
 
 Nothing yet. Changes for the next release are added here.
 
+## [1.2.0] - 2026-12-18
+
+### Breaking changes vs v1.1.0
+
+The SCEP client shipped in v1.1.0 with two conventions that differed from the
+other protocols; this release corrects them while that API is still new.
+
+- **`SCEPClient.Poll` signature.** It now takes the pending transaction id, the
+  CSR the enrollment was made with and the requestor options:
+  `Poll(ctx, requestID, csr, opts)`. The subject is read from the CSR's raw DER,
+  so the poll names exactly what the enrollment named, and the expected issued
+  key is the CSR's. `SCEPPollOptions` is removed. Callers that built
+  `SCEPPollOptions{RequestID, Subject, SelfSigned}` should pass the original
+  CSR and `SCEPOptions{SelfSigned: ...}` instead.
+- **SCEP refusals are errors**, uniformly with the other protocols: a CertRep
+  whose pkiStatus is failure returns a `*DispositionError` wrapping
+  `ErrRequestDenied`, with the failInfo and failInfoText in `Message` and the
+  transaction id in the new `DispositionError.TransactionID`. `SCEPResponse` no
+  longer carries `StatusError` or `FailReason`; it reports only `StatusIssued`
+  and `StatusPending`. `adcscli` calls that checked for status `error` should
+  treat the error like any other denial (exit code 3 is unchanged).
+
+### Added
+
+- **Policy selection helpers.** `PolicyResponse.FindPolicy` resolves a template
+  short name, ignoring case as the certificate authority does.
+  `EnrollmentPolicy.SelectEndpoint` and `SelectRenewalEndpoint` choose the CES
+  endpoint from the policy's authorities: they apply `EnrollPermission`,
+  `RenewalOnly` (skipped for a new enrollment, preferred for a renewal),
+  `ClientAuthentication` matched against the client's `Config` — including a
+  client certificate supplied there — and `Priority`, and return
+  `ErrNoEndpoint` when no endpoint is usable or the policy's `Enroll` is false.
+- **`Renewal.CSR`** builds the PKCS#10 request a key-based renewal sends from the
+  certificate being replaced: its subject, the extensions a renewal repeats
+  (key usage, subject alternative name, extended key usage and the certificate
+  template name) and the `szOID_RENEWAL_CERTIFICATE` attribute, signed with its
+  key. `TestIntegrationCESRenew` now uses it.
+- **`ErrNoEndpoint`** and `DispositionError.TransactionID`, which carries the
+  SCEP transaction identifier of a refused CertRep.
+
+### Changed
+
+- **The `policies` CLI command** derives its CES URI from the highest-priority
+  endpoint that is not renewal-only, instead of the first endpoint listed, and
+  its AUTH column lists each endpoint's authentication with renewal-only
+  endpoints marked. The README examples use `FindPolicy` and `SelectEndpoint`
+  in place of hand-written selection loops.
+- **CI dependencies**: GitHub Actions uses are pinned to commit SHAs, and the
+  lint workflow runs golangci-lint v2.16.0.
+- Documentation: stale "three clients" references now cover all four clients,
+  `AuthUsernamePassword` is noted as rejected by SCEP, and the renewal comments
+  that still described the early CMC envelope are replaced with the shipped
+  PKCS#7 v1.5 shape.
+
+### Fixed
+
+- `adcscli policies` could point `enroll` and `query` at a renewal-only CES
+  endpoint; it now prints an enrollment endpoint.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added
@@ -471,6 +530,7 @@ changelog; formatting only.
 Legacy releases at `github.com/jimmypw/adcs` were untracked in the changelog.
 See the upstream git history.
 
-[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/edanko/adcs-go/releases/tag/v1.2.0
 [1.1.0]: https://github.com/edanko/adcs-go/releases/tag/v1.1.0
 [1.0.0]: https://github.com/edanko/adcs-go/releases/tag/v1.0.0

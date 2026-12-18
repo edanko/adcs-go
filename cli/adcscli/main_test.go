@@ -216,7 +216,12 @@ type fakeSCEPClient struct {
 	newErr error
 
 	enroll func(ctx context.Context, csr []byte, opts adcs.SCEPOptions) (*adcs.SCEPResponse, error)
-	poll   func(ctx context.Context, opts adcs.SCEPPollOptions) (*adcs.SCEPResponse, error)
+	poll   func(
+		ctx context.Context,
+		requestID string,
+		csr []byte,
+		opts adcs.SCEPOptions,
+	) (*adcs.SCEPResponse, error)
 }
 
 func (f *fakeSCEPClient) Enroll(
@@ -232,12 +237,14 @@ func (f *fakeSCEPClient) Enroll(
 
 func (f *fakeSCEPClient) Poll(
 	ctx context.Context,
-	opts adcs.SCEPPollOptions,
+	requestID string,
+	csr []byte,
+	opts adcs.SCEPOptions,
 ) (*adcs.SCEPResponse, error) {
 	if f.poll == nil {
 		return nil, errNotImplemented
 	}
-	return f.poll(ctx, opts)
+	return f.poll(ctx, requestID, csr, opts)
 }
 
 // factory returns a SCEP-client constructor recording the configuration.
@@ -2925,6 +2932,7 @@ func TestSCEPEnrollDispositions(t *testing.T) {
 	tests := []struct {
 		name       string
 		response   *adcs.SCEPResponse
+		err        error
 		wantCode   int
 		wantStdout string
 		wantStderr []string
@@ -2948,10 +2956,14 @@ func TestSCEPEnrollDispositions(t *testing.T) {
 			wantStderr: []string{"still pending", "scep-poll", "txn-pending"},
 		},
 		{
-			name:       "refused",
-			response:   &adcs.SCEPResponse{Status: adcs.StatusError, RequestID: "txn-1", FailReason: "badRequest (2)"},
+			name: "refused",
+			err: &adcs.DispositionError{
+				Status:        adcs.StatusDenied,
+				TransactionID: "txn-1",
+				Message:       "badRequest (2): the request was rejected",
+			},
 			wantCode:   exitDenied,
-			wantStderr: []string{"refused", "badRequest (2)"},
+			wantStderr: []string{"certificate request denied", "SCEP transaction txn-1", "badRequest (2)"},
 		},
 		{
 			name:       "unexpected status",
@@ -2967,7 +2979,7 @@ func TestSCEPEnrollDispositions(t *testing.T) {
 
 			fake := &fakeSCEPClient{
 				enroll: func(context.Context, []byte, adcs.SCEPOptions) (*adcs.SCEPResponse, error) {
-					return test.response, nil
+					return test.response, test.err
 				},
 			}
 			cmd, stdout, stderr := newSCEPTestApp(nil, "", fake.factory())
@@ -3097,13 +3109,24 @@ func TestSCEPPollIssued(t *testing.T) {
 	certPath, keyPath := writeRequestorFiles(t)
 	csrPath := tempCSR(t, "scep-enrolled")
 
-	var gotOpts adcs.SCEPPollOptions
+	var (
+		gotRequestID string
+		gotCSR       []byte
+		gotOpts      adcs.SCEPOptions
+	)
 	fake := &fakeSCEPClient{
-		poll: func(_ context.Context, opts adcs.SCEPPollOptions) (*adcs.SCEPResponse, error) {
+		poll: func(
+			_ context.Context,
+			requestID string,
+			csr []byte,
+			opts adcs.SCEPOptions,
+		) (*adcs.SCEPResponse, error) {
+			gotRequestID = requestID
+			gotCSR = bytes.Clone(csr)
 			gotOpts = opts
 			return &adcs.SCEPResponse{
 				Status:      adcs.StatusIssued,
-				RequestID:   opts.RequestID,
+				RequestID:   requestID,
 				Certificate: []byte(testCertPEM),
 			}, nil
 		},
@@ -3120,11 +3143,16 @@ func TestSCEPPollIssued(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("run() = %d, want %d (stderr: %s)", code, exitOK, stderr.String())
 	}
-	if gotOpts.RequestID != "txn-pending" {
-		t.Errorf("RequestID = %q, want %q", gotOpts.RequestID, "txn-pending")
+	if gotRequestID != "txn-pending" {
+		t.Errorf("request id = %q, want %q", gotRequestID, "txn-pending")
 	}
-	if gotOpts.Subject.CommonName != "scep-enrolled" {
-		t.Errorf("Subject.CommonName = %q, want %q", gotOpts.Subject.CommonName, "scep-enrolled")
+
+	wantCSR, err := os.ReadFile(csrPath) //nolint:gosec // G304: the test reads back the CSR it wrote.
+	if err != nil {
+		t.Fatalf("read the CSR file: %v", err)
+	}
+	if !bytes.Equal(gotCSR, wantCSR) {
+		t.Errorf("CSR = %q, want the file's %q", gotCSR, wantCSR)
 	}
 	if gotOpts.SelfSigned == nil {
 		t.Error("SelfSigned is nil, want the requestor certificate")
@@ -3146,6 +3174,7 @@ func TestSCEPPollDispositions(t *testing.T) {
 	tests := []struct {
 		name       string
 		response   *adcs.SCEPResponse
+		err        error
 		wantCode   int
 		wantStdout string
 		wantStderr []string
@@ -3157,10 +3186,14 @@ func TestSCEPPollDispositions(t *testing.T) {
 			wantStderr: []string{"still pending", "scep-poll"},
 		},
 		{
-			name:       "refused",
-			response:   &adcs.SCEPResponse{Status: adcs.StatusError, RequestID: "txn-pending", FailReason: "badRequest (2)"},
+			name: "refused",
+			err: &adcs.DispositionError{
+				Status:        adcs.StatusDenied,
+				TransactionID: "txn-pending",
+				Message:       "badRequest (2): the request was rejected",
+			},
 			wantCode:   exitDenied,
-			wantStderr: []string{"refused", "badRequest (2)"},
+			wantStderr: []string{"certificate request denied", "SCEP transaction txn-pending", "badRequest (2)"},
 		},
 		{
 			name:       "issued",
@@ -3175,8 +3208,13 @@ func TestSCEPPollDispositions(t *testing.T) {
 			t.Parallel()
 
 			fake := &fakeSCEPClient{
-				poll: func(context.Context, adcs.SCEPPollOptions) (*adcs.SCEPResponse, error) {
-					return test.response, nil
+				poll: func(
+					context.Context,
+					string,
+					[]byte,
+					adcs.SCEPOptions,
+				) (*adcs.SCEPResponse, error) {
+					return test.response, test.err
 				},
 			}
 			cmd, stdout, stderr := newSCEPTestApp(nil, "", fake.factory())
@@ -3228,11 +3266,6 @@ func TestSCEPPollErrors(t *testing.T) {
 			name:       "positional argument",
 			args:       []string{"scep-poll", "-requestid", "txn-1", "-csr", csrPath, "-requestor-cert", certPath, "-requestor-key", keyPath, "extra"},
 			wantStderr: []string{"scep-poll takes no positional arguments"},
-		},
-		{
-			name:       "invalid CSR",
-			args:       []string{"scep-poll", "-requestid", "txn-1", "-csr", tempFile(t, "bad.csr", []byte("not a request")), "-requestor-cert", certPath, "-requestor-key", keyPath},
-			wantStderr: []string{"parsing the certificate signing request"},
 		},
 	}
 
@@ -3326,76 +3359,6 @@ func TestSCEPMissingEndpoint(t *testing.T) {
 		t.Fatalf("run() = %d, want %d", code, exitError)
 	}
 	checkContains(t, stderr.String(), "missing -scep-url", envSCEPURL)
-}
-
-func TestCSRSubject(t *testing.T) {
-	t.Parallel()
-
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the CSR key: %v", err)
-	}
-
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: "scep-enrolled"},
-	}, key)
-	if err != nil {
-		t.Fatalf("create the CSR: %v", err)
-	}
-
-	junk := pkix.Name{CommonName: "junk-padding", Organization: []string{"EXAMPLE"}}
-	mixedDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: junk}, key)
-	if err != nil {
-		t.Fatalf("create the mixed CSR: %v", err)
-	}
-
-	tests := []struct {
-		name    string
-		input   []byte
-		wantCN  string
-		wantErr bool
-	}{
-		{
-			name:   "PEM",
-			input:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
-			wantCN: "scep-enrolled",
-		},
-		{
-			name:   "DER",
-			input:  der,
-			wantCN: "scep-enrolled",
-		},
-		{
-			name:   "mixed RDN",
-			input:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: mixedDER}),
-			wantCN: "junk-padding",
-		},
-		{
-			name:    "garbage",
-			input:   []byte("not a request"),
-			wantErr: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			subject, err := csrSubject(test.input)
-			if test.wantErr {
-				if err == nil {
-					t.Fatalf("csrSubject() = %v, want an error", subject)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("csrSubject() = %v, want no error", err)
-			}
-			if subject.CommonName != test.wantCN {
-				t.Errorf("CommonName = %q, want %q", subject.CommonName, test.wantCN)
-			}
-		})
-	}
 }
 
 func TestSCEPChallengeResolution(t *testing.T) {

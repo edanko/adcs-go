@@ -603,3 +603,202 @@ func TestAddRenewalAttributeRejectsAnotherKey(t *testing.T) {
 		t.Errorf("addRenewalAttribute(foreign key) = %v, want ErrInvalidConfig", err)
 	}
 }
+
+// renewalAttributeCount returns how many szOID_RENEWAL_CERTIFICATE attributes a
+// PKCS#10 request carries.
+func renewalAttributeCount(t *testing.T, csrDER []byte) int {
+	t.Helper()
+
+	request, _ := readDER(t, csrDER)
+	info, _ := readDER(t, request.content)
+
+	_, remaining := readDER(t, info.content) // version
+	_, remaining = readDER(t, remaining)     // subject
+	_, remaining = readDER(t, remaining)     // public key
+
+	if len(remaining) == 0 {
+		return 0
+	}
+
+	attributes, _ := readDER(t, remaining)
+
+	count := 0
+
+	for _, attribute := range readChildren(t, attributes.content) {
+		var attributeType asn1.ObjectIdentifier
+		if _, err := asn1.Unmarshal(attribute.content, &attributeType); err != nil {
+			continue
+		}
+
+		if attributeType.Equal(oidRenewalCertificateAttr) {
+			count++
+		}
+	}
+
+	return count
+}
+
+func TestRenewalCSR(t *testing.T) {
+	t.Parallel()
+
+	templateNameOID := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 7}
+
+	templateNameValue, err := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 8, 1, 1})
+	if err != nil {
+		t.Fatalf("encode the template name extension: %v", err)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate an RSA key: %v", err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: "device.example.com", Organization: []string{"EXAMPLE"}},
+		DNSNames:              []string{"device.example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		SubjectKeyId:          []byte{1, 2, 3},
+		AuthorityKeyId:        []byte{4, 5, 6},
+		CRLDistributionPoints: []string{"http://crl.example.com/ca.crl"},
+		OCSPServer:            []string{"http://ocsp.example.com"},
+		ExtraExtensions: []pkix.Extension{{
+			Id:    templateNameOID,
+			Value: templateNameValue,
+		}},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create the certificate: %v", err)
+	}
+
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse the certificate: %v", err)
+	}
+
+	renewal := Renewal{Certificate: certificate, PrivateKey: key}
+
+	csrDER, err := renewal.CSR()
+	if err != nil {
+		t.Fatalf("CSR() = %v, want no error", err)
+	}
+
+	request, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		t.Fatalf("the CSR does not parse: %v", err)
+	}
+
+	if err := request.CheckSignature(); err != nil {
+		t.Fatalf("the CSR self-signature does not verify: %v", err)
+	}
+
+	if got, want := request.Subject.String(), certificate.Subject.String(); got != want {
+		t.Errorf("CSR subject = %q, want the certificate's %q", got, want)
+	}
+
+	if !publicKeysEqual(request.PublicKey, key.Public()) {
+		t.Error("the CSR does not carry the key of the certificate being renewed")
+	}
+
+	present := make(map[string]bool, len(request.Extensions))
+	for _, extension := range request.Extensions {
+		present[extension.Id.String()] = true
+	}
+
+	// The extensions that describe the enrollment are repeated.
+	for _, wanted := range []string{
+		"2.5.29.15", // key usage
+		"2.5.29.17", // subject alternative name
+		"2.5.29.37", // extended key usage
+		templateNameOID.String(),
+	} {
+		if !present[wanted] {
+			t.Errorf("the renewal CSR is missing extension %s", wanted)
+		}
+	}
+
+	// The issued-certificate-only ones are not.
+	for _, unwanted := range []string{
+		"2.5.29.14",         // subject key identifier
+		"2.5.29.35",         // authority key identifier
+		"2.5.29.31",         // CRL distribution points
+		"1.3.6.1.5.5.7.1.1", // authority information access
+	} {
+		if present[unwanted] {
+			t.Errorf("the renewal CSR repeats issued-certificate-only extension %s", unwanted)
+		}
+	}
+
+	if got := renewalAttributeCount(t, csrDER); got != 1 {
+		t.Errorf("the CSR carries %d renewal attributes, want 1", got)
+	}
+
+	// Renew adds the renewal attribute itself, so a request built here passes
+	// through it unchanged in meaning: still one attribute, still valid.
+	rebuilt, err := addRenewalAttribute(csrDER, renewal)
+	if err != nil {
+		t.Fatalf("addRenewalAttribute(CSR()) = %v, want no error", err)
+	}
+
+	rebuiltRequest, err := x509.ParseCertificateRequest(rebuilt)
+	if err != nil {
+		t.Fatalf("the rebuilt CSR does not parse: %v", err)
+	}
+
+	if err := rebuiltRequest.CheckSignature(); err != nil {
+		t.Fatalf("the rebuilt CSR signature does not verify: %v", err)
+	}
+
+	if got := renewalAttributeCount(t, rebuilt); got != 1 {
+		t.Errorf("the rebuilt CSR carries %d renewal attributes, want 1 (replaced, not duplicated)", got)
+	}
+}
+
+func TestRenewalCSRECDSASigned(t *testing.T) {
+	t.Parallel()
+
+	certificate, signer := renewalCertificate(t, x509.ECDSA)
+
+	csrDER, err := Renewal{Certificate: certificate, PrivateKey: signer}.CSR()
+	if err != nil {
+		t.Fatalf("CSR() = %v, want no error", err)
+	}
+
+	request, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		t.Fatalf("the CSR does not parse: %v", err)
+	}
+
+	if err := request.CheckSignature(); err != nil {
+		t.Fatalf("the CSR self-signature does not verify: %v", err)
+	}
+}
+
+func TestRenewalCSRRejectsInvalidRenewal(t *testing.T) {
+	t.Parallel()
+
+	certificate, signer := renewalCertificate(t, x509.RSA)
+	otherCertificate, _ := renewalCertificate(t, x509.RSA)
+
+	tests := map[string]Renewal{
+		"without a certificate":      {PrivateKey: signer},
+		"without a private key":      {Certificate: certificate},
+		"key of another certificate": {Certificate: otherCertificate, PrivateKey: signer},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := test.CSR(); !errors.Is(err, ErrInvalidConfig) {
+				t.Errorf("CSR() = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}

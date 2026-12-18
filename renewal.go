@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
 )
@@ -43,7 +44,8 @@ var (
 // the service recognises the caller by the signature the existing key makes, so
 // the private key of the certificate being renewed is required and is never
 // transmitted. It is the same key that signs the new request, which is what
-// "renew using the existing key" means.
+// "renew using the existing key" means. [Renewal.CSR] builds the request from
+// the certificate, and [EnrollmentClient.Renew] sends it.
 type Renewal struct {
 	// Certificate is the certificate being renewed. Its subject and issuer are
 	// recorded in the request and a copy travels with it.
@@ -82,6 +84,61 @@ func (r Renewal) validate() error {
 	return nil
 }
 
+// CSR builds the certificate signing request a key-based renewal sends.
+//
+// The request carries the subject of the certificate being renewed and the
+// extensions a renewal repeats from it — key usage, subject alternative name,
+// extended key usage and the certificate template name — and is signed with its
+// key. It also carries the szOID_RENEWAL_CERTIFICATE attribute naming the
+// certificate being replaced.
+//
+// It returns DER; [EnrollmentClient.Renew] accepts DER or PEM, and a CSR built
+// another way is accepted too as long as it uses the key of the certificate.
+func (r Renewal) CSR() ([]byte, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:         r.Certificate.Subject,
+		ExtraExtensions: renewalRequestExtensions(r.Certificate),
+	}, r.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("adcs: build the renewal request: %w", err)
+	}
+
+	// Adding the attribute re-signs the request, so the result is the document
+	// Renew sends.
+	return addRenewalAttribute(der, r)
+}
+
+// renewalRequestExtensions returns the extensions of a certificate that a
+// renewal request repeats.
+//
+// The request carries what describes the certificate asked for — key usage,
+// subject alternative name, extended key usage and the certificate template name.
+// Issued-certificate-only extensions (subject key identifier, authority key
+// identifier, CRL distribution points, authority information access) are left
+// out: they describe a certificate, not a request.
+func renewalRequestExtensions(certificate *x509.Certificate) []pkix.Extension {
+	requestable := map[string]bool{
+		"2.5.29.15":            true, // key usage
+		"2.5.29.17":            true, // subject alternative name
+		"2.5.29.37":            true, // extended key usage
+		"1.3.6.1.4.1.311.21.7": true, // certificate template name
+	}
+
+	extensions := make([]pkix.Extension, 0, len(certificate.Extensions))
+
+	for _, extension := range certificate.Extensions {
+		if requestable[extension.Id.String()] {
+			extensions = append(extensions, extension)
+		}
+	}
+
+	return extensions
+}
+
 // keyMatchesCertificate reports whether signer is the private key of certificate.
 func keyMatchesCertificate(signer crypto.Signer, certificate *x509.Certificate) (bool, error) {
 	signerPublic, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
@@ -97,6 +154,11 @@ func keyMatchesCertificate(signer crypto.Signer, certificate *x509.Certificate) 
 
 // Renew submits a key-based renewal: it asks the enrollment service for a new
 // certificate for csr, signed by the key of renewal.Certificate.
+//
+// csr is accepted in PEM or DER and must use the key of the certificate being
+// renewed; [Renewal.CSR] builds one from that certificate. Renew adds the
+// szOID_RENEWAL_CERTIFICATE attribute naming the certificate and wraps the
+// request in the PKCS#7 document the service accepts.
 //
 // The service must be installed for key-based renewal, and the template must
 // permit it; the service answers a plain issue request with a fault when it is
@@ -329,13 +391,39 @@ func derIntBytes(value int) []byte {
 	return out
 }
 
+// withoutAttribute returns the content of a PKCS#10 attributes element with
+// every attribute of the given type removed.
+func withoutAttribute(attributes []byte, oid asn1.ObjectIdentifier) []byte {
+	kept := make([]byte, 0, len(attributes))
+
+	for remaining := attributes; len(remaining) > 0; {
+		attribute, rest := readDERValue(remaining)
+		if len(attribute.raw) == 0 {
+			// A malformed attribute ends the walk; the caller validated the
+			// request with crypto/x509, so this cannot normally happen.
+			break
+		}
+
+		var attributeType asn1.ObjectIdentifier
+		if _, err := asn1.Unmarshal(attribute.content, &attributeType); err != nil ||
+			!attributeType.Equal(oid) {
+			kept = append(kept, attribute.raw...)
+		}
+
+		remaining = rest
+	}
+
+	return kept
+}
+
 // addRenewalAttribute rebuilds a PKCS#10 request with the renewal certificate
-// attribute that marks it as a renewal, re-signed with the same key.
+// attribute that marks it as a renewal, re-signed with the same key. An
+// attribute the request already carries is replaced, so a CSR built by
+// [Renewal.CSR] can pass through unchanged.
 //
-// A caller builds a plain request from the certificate being replaced; the
-// service identifies a renewal by the szOID_RENEWAL_CERTIFICATE attribute, and
-// the attribute is covered by the request's signature, so the request has to be
-// re-signed after it is added.
+// The service identifies a renewal by the szOID_RENEWAL_CERTIFICATE attribute,
+// and the attribute is covered by the request's signature, so the request has
+// to be re-signed after it is added.
 func addRenewalAttribute(csrDER []byte, renewal Renewal) ([]byte, error) {
 	parsed, err := x509.ParseCertificateRequest(csrDER)
 	if err != nil {
@@ -375,7 +463,7 @@ func addRenewalAttribute(csrDER []byte, renewal Renewal) ([]byte, error) {
 			return nil, fmt.Errorf("%w: the request attributes are not tagged [0]", ErrInvalidCSR)
 		}
 
-		existingAttributes = attributes.content
+		existingAttributes = withoutAttribute(attributes.content, oidRenewalCertificateAttr)
 	}
 
 	renewalAttribute, err := derMarshal(oidRenewalCertificateAttr)

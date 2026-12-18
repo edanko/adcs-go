@@ -30,10 +30,8 @@ var (
 	// saying so.
 	ErrUnauthorized = errors.New("adcs: unauthorized")
 	// ErrRequestDenied reports that the certificate authority refused the
-	// request, over the web-enrollment pages or over the enrollment web service.
-	// The disposition message explains why. A SCEP CertRep reports a refusal as
-	// [StatusError] in a [SCEPResponse] instead, with [SCEPResponse.FailReason]
-	// explaining why.
+	// request, over the web-enrollment pages, the enrollment web service or a
+	// SCEP CertRep. The disposition message explains why.
 	ErrRequestDenied = errors.New("adcs: certificate request denied")
 	// ErrNotFound reports that the server has no such resource, for example a
 	// request id the certificate authority does not know.
@@ -43,6 +41,11 @@ var (
 	// failure page, or a SOAP answer that is neither the expected element nor a
 	// fault.
 	ErrUnexpectedResponse = errors.New("adcs: unexpected server response")
+	// ErrNoEndpoint reports that a policy has no enrollment endpoint a client
+	// can use: no authority grants it enrollment permission, no endpoint accepts
+	// the request the caller is making, or none accepts an authentication the
+	// client can present. [EnrollmentPolicy.SelectEndpoint] returns it.
+	ErrNoEndpoint = errors.New("adcs: no usable enrollment endpoint")
 )
 
 // HTTPError is returned for every response the enrollment server answers with a
@@ -93,20 +96,27 @@ func (e *HTTPError) Unwrap() error {
 // issuing a certificate: it was denied, the client was not authorized, or the
 // server failed while processing it.
 //
-// It is reported for the web-enrollment pages and for a SOAP fault of the
-// enrollment web service. A SCEP CertRep carries its refusal as a
-// [SCEPResponse] with [StatusError] instead; [SCEPResponse.FailReason] names it.
+// It is reported for the web-enrollment pages, for a SOAP fault of the
+// enrollment web service and for a SCEP CertRep whose pkiStatus is failure, so a
+// caller branches on [ErrRequestDenied] or a *DispositionError identically
+// whichever protocol refused the request.
 //
 // It carries everything the server reported, so a caller that logs the error
 // does not need the [Response] that would otherwise describe the same page.
 type DispositionError struct {
-	// Status is the status classified from the response page.
+	// Status is the status classified from the response page or the disposition
+	// message. A SCEP refusal is [StatusDenied].
 	Status Status
 	// RequestID is the request identifier the server reported, or zero when
 	// the page carried none.
 	RequestID int
+	// TransactionID is the SCEP transaction identifier the CertRep carried when
+	// the refusal came from a SCEP/NDES endpoint. It is empty for the other
+	// protocols, whose identifier is the numeric RequestID.
+	TransactionID string
 	// Message is the disposition message the server attached to its decision,
-	// which for a denial is normally the reason.
+	// which for a denial is normally the reason. For a SCEP refusal it is the
+	// failInfo and its failInfoText explanation.
 	Message string
 	// Details holds the labelled diagnostic block of a server error page, one
 	// "Label: value" line per entry.
@@ -138,6 +148,12 @@ func (e *DispositionError) Error() string {
 	if e.RequestID > 0 {
 		b.WriteString(" (request ")
 		b.WriteString(strconv.Itoa(e.RequestID))
+		b.WriteString(")")
+	}
+
+	if e.TransactionID != "" {
+		b.WriteString(" (SCEP transaction ")
+		b.WriteString(e.TransactionID)
 		b.WriteString(")")
 	}
 

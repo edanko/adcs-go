@@ -222,8 +222,11 @@ Afterwards verify, in this order:
 Releases after the first follow the same sequence: stamp the CHANGELOG's
 `Unreleased` heading with the new version and date (and move the `Unreleased`
 comparison link), get the change merged to `main`, wait for the CI run on that
-commit, then tag and push. `v1.1.0` is the first of those: the CEP, CES and
-SCEP clients with key-based renewal and every authentication mode.
+commit, then tag and push. `v1.1.0` was the first of those: the CEP, CES and
+SCEP clients with key-based renewal and every authentication mode. `v1.2.0`
+followed with endpoint selection, `Renewal.CSR` and a corrected SCEP API; a
+release that changes an API introduced in an earlier 1.x release opens its
+CHANGELOG with a `Breaking changes vs <previous>` section, as `v1.2.0` does.
 
 ## Running the integration test against a lab CA
 
@@ -488,10 +491,12 @@ Two server-side conditions decide whether a SCEP request is accepted:
   a CSR: NDES rejects it with "contained a security identifier (SID) certificate
   extension".
 
-A refusal comes back as `SCEPResponse.Status == StatusError` with a
-`FailReason`; an error is returned only when no usable CertRep was obtained. Do
-not put a challenge password in the repository or shell history; pass it through
-`ADCS_SCEP_CHALLENGE` for the test.
+A refusal is a `*DispositionError` wrapping `ErrRequestDenied`, with the
+CertRep's failInfo and failInfoText in its `Message` and the transaction id in
+its `TransactionID`, exactly as a refusal over the other protocols; any other
+error means no usable CertRep was obtained. Do not put a challenge password in
+the repository or shell history; pass it through `ADCS_SCEP_CHALLENGE` for the
+test.
 
 ## Troubleshooting authentication
 

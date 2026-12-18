@@ -37,9 +37,9 @@ add methods.
 | `core.go` | `core`, the HTTP machinery every client embeds: one `*http.Client`, the normalized retry policy, the credential-carrying request builder and the one retry loop. |
 | `client.go` | `Client` and the web-enrollment operations: submit, check pending, retrieve certificate material, list templates. |
 | `soap.go` | `soapEnvelope`, the SOAP 1.2 envelope writer, the envelope parser, `soapFault`, and the shared SOAP exchange (`postSOAP`). |
-| `cep.go` | `PolicyClient` (MS-XCEP): `GetPolicies`, `GetPoliciesSince`, `PolicyResponse` and the policy/authority/OID model. |
+| `cep.go` | `PolicyClient` (MS-XCEP): `GetPolicies`, `GetPoliciesSince`, `PolicyResponse` and the policy/authority/OID model, plus `FindPolicy` and the endpoint selector (`SelectEndpoint`/`SelectRenewalEndpoint`). |
 | `enrollment.go` | `EnrollmentClient` (MS-WSTEP): `SubmitRequest`, `CheckRequest`, `Renew`, `EnrollmentResponse`, disposition classification and fault mapping. |
-| `renewal.go` | `Renewal` and the key-based renewal builder: the renewal-certificate attribute `Renew` adds to the request, `buildRenewalEnvelope`, and the hand-written DER it needs (a PKCS#7 v1.5 SignedData over the PKCS#10). |
+| `renewal.go` | `Renewal`, `Renewal.CSR` and the key-based renewal builder: the renewal-certificate attribute `Renew` adds to the request, `buildRenewalEnvelope`, and the hand-written DER it needs (a PKCS#7 v1.5 SignedData over the PKCS#10). |
 | `digest.go` | The HTTP Digest (RFC 7616) transport: challenge parsing, the response hash, the nonce count and the one exchange that answers a challenge. |
 | `kerberos.go` | The Kerberos/SPNEGO transport: the lazy gokrb5 session, the service-principal-name lookup, and the one renewal a stale ticket gets. |
 | `scep.go` | `SCEPClient` (MS-SCEP/NDES): `GetCACaps`, `GetCACert`, `Enroll` and `Poll`, the PKI-message construction on `smallstep/pkcs7`, and the CertRep checks. |
@@ -211,6 +211,22 @@ URLs are the only supported source of a CES endpoint. A CES virtual directory is
 deployment-specific and is named by the administrator, so there is nothing to
 derive and no path to append: the caller hands the chosen `URL` to
 `NewEnrollmentClient` unchanged.
+
+Two helpers on the result spare every caller from reimplementing the endpoint
+selection rules. `PolicyResponse.FindPolicy` resolves a template short name,
+case-insensitively, to its `EnrollmentPolicy`;
+`EnrollmentPolicy.SelectEndpoint` (and `SelectRenewalEndpoint` for a renewal)
+applies the authority's `EnrollPermission`, the endpoint's `RenewalOnly` flag,
+the `ClientAuthentication` bitmask against what the `Config` presents, and the
+`Priority` order, and returns the chosen `CertificateAuthorityURI` or
+`ErrNoEndpoint`. `clientAuthenticationFor` holds the mapping: transport modes
+(`AuthAuto`, `AuthBasic`, `AuthNTLM`, `AuthDigest`) reach `Anonymous` and, when
+the configuration carries credentials, `Kerberos`; `AuthKerberos` needs
+`Kerberos`; `AuthUsernamePassword` needs `UsernamePassword`; and a client
+certificate in `Config.ClientCertificate` or `Config.TLSConfig` adds
+`Certificate`. A certificate that only a custom `Config.HTTPClient` or
+`Config.Transport` presents is invisible to the selector. The CLI's `policies`
+table applies the same priority and renewal-only rule to the one URI it prints.
 
 `GetPoliciesSince` exists for a caller that caches the collection: it sends the
 time of the cached answer, and a `PolicyResponse.NotChanged` answer means the
@@ -409,11 +425,13 @@ configuration that violates either rule with `ErrInvalidConfig`.
 Callers never need to match on error strings.
 
 - **Sentinels for `errors.Is`**: `ErrInvalidConfig`, `ErrInvalidCSR`,
-  `ErrUnauthorized`, `ErrRequestDenied`, `ErrNotFound`, `ErrUnexpectedResponse`.
+  `ErrUnauthorized`, `ErrRequestDenied`, `ErrNotFound`, `ErrUnexpectedResponse`,
+  `ErrNoEndpoint`.
 - **Typed values for `errors.As`**: `*HTTPError` for a non-2xx response (it
   carries `StatusCode`, `Status` and a truncated `Body`), and
   `*DispositionError` for a classified page that represents a failure (it carries
-  the `Status`, `RequestID`, `Message` and `Details`).
+  the `Status`, `RequestID`, `Message` and `Details`; a SCEP refusal puts its
+  string transaction id in `TransactionID` instead of the numeric `RequestID`).
 - **Wrapping**: `DispositionError.Unwrap` maps to the matching sentinel, so
   `errors.Is(err, ErrRequestDenied)` works as well as
   `errors.As(err, &dispErr)`.
@@ -421,6 +439,10 @@ Callers never need to match on error strings.
   unwraps to `ErrUnexpectedResponse`. The CES clients additionally translate it
   into a `*DispositionError`, so a refusal has the same typed error on either
   protocol. CEP has no disposition, so its faults stay faults.
+- **SCEP refusals**: a CertRep whose pkiStatus is failure is a
+  `*DispositionError` wrapping `ErrRequestDenied`, with the failInfo and
+  failInfoText joined in `Message`, so it is the same typed error as a refusal
+  over the other protocols.
 
 Error bodies are truncated to 512 bytes. A server error page can echo request
 detail, so the full body is not copied into an error that is likely to be logged.
@@ -587,6 +609,14 @@ whose key algorithm the signature profile does not support (anything but RSA or
 ECDSA). The CSR itself is validated by the same code `SubmitRequest` uses
 (`ErrInvalidCSR`), and a signing failure is returned as it comes.
 
+`Renewal.CSR` builds the request from the certificate being replaced: its
+subject, the extensions a renewal repeats (key usage, subject alternative name,
+extended key usage and the certificate template name; issued-certificate-only
+extensions are not copied) and the renewal attribute, signed with its key. A
+caller that already has a CSR using the old key can pass that to `Renew`
+instead; `Renew` adds the attribute itself and replaces one the request already
+carries, so a CSR from `Renewal.CSR` passes through unchanged in meaning.
+
 Two steps turn the caller's request into the document the service accepts:
 
 1. **Make the request a renewal.** `addRenewalAttribute` adds the
@@ -646,7 +676,10 @@ SOAP or the web enrollment pages.
 sealed in CMS EnvelopedData (encrypted to the RA key-exchange certificate) inside
 a SignedData signed by the requestor's own certificate — posts it to
 `PKIOperation`, and parses the CertRep. `Poll` re-asks with a GetCertInitial
-message for a request the CA answered as pending.
+message for a request the CA answered as pending; it takes the pending
+response's transaction id, the CSR the enrollment was made with and the
+requestor material, and repeats the CA name and the CSR's raw subject bytes
+verbatim.
 
 Design decisions worth knowing:
 
@@ -666,8 +699,10 @@ Design decisions worth knowing:
   `challengePassword` attribute, which the client splices into the PKCS#10 and
   re-signs), or is authorized by a signing certificate chaining to the Enterprise
   store with a matching subject. The client never fabricates a challenge.
-- **Refusals are data.** A refused CertRep is returned as `SCEPResponse` with
-  `StatusError` and a `FailReason`, not an error. One refusal to know: NDES
+- **Refusals are errors too.** A CertRep whose pkiStatus is failure becomes a
+  `*DispositionError` wrapping `ErrRequestDenied`, with the failInfo and
+  failInfoText in `Message` and the transaction id in `TransactionID`; an issued
+  or pending CertRep is the only successful return. One refusal to know: NDES
   rejects a request containing the SID extension (`1.3.6.1.4.1.311.25.2`) copied
   from an issued certificate.
 - **Security checks.** The CertRep signature is verified, the signer must be one
@@ -698,8 +733,15 @@ Design decisions worth knowing:
 - Retry tests cover backoff bounds and both `Retry-After` forms.
 - Renewal tests check the envelope structure layer by layer, that the signature
   verifies against the certificate (RSA and ECDSA), that the request token
-  carries `#PKCS7` rather than `#PKCS10`, the `Renewal.validate` rejections and
-  the DER helpers on their own.
+  carries `#PKCS7` rather than `#PKCS10`, the `Renewal.validate` rejections, the
+  CSR `Renewal.CSR` builds (subject, requestable extensions, renewal attribute,
+  and its replacement rather than duplication in `Renew`) and the DER helpers on
+  their own.
+- Endpoint-selection tests pair a policy fixture with configurations covering
+  each authentication mode, renewal-only endpoints, `EnrollPermission`, priority
+  and listing-order ties, and the `ErrNoEndpoint` paths; discovery, SCEP poll,
+  renewal and the CLI's SCEP commands all run against the live lab in
+  `integration_services_test.go`.
 - Digest tests cover challenge parsing (including several challenges in one
   header), the published RFC 7616 response vectors, algorithm and `qop`
   selection, the nonce counter, stale nonces, body replay, the attempt bound and

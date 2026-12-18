@@ -483,8 +483,10 @@ presented with `BinarySecurityToken ValueType`
 and signed with the key of the certificate being renewed.
 
 `EnrollmentClient.Renew(ctx, csr, template, adcs.Renewal{Certificate: old,
-PrivateKey: key})` builds exactly that document. Two steps turn the caller's
-request into it.
+PrivateKey: key})` builds exactly that document. `Renewal.CSR()` builds the CSR
+from the certificate being replaced — its subject and the requestable
+extensions, signed with its key — for a caller that has no CSR yet. Two steps
+turn the caller's request into the document.
 
 First `Renew` adds the `szOID_RENEWAL_CERTIFICATE` attribute
 (`1.3.6.1.4.1.311.13.1`) to the PKCS#10, carrying the certificate being replaced.
