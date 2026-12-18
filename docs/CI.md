@@ -16,13 +16,14 @@ silently; it runs only on demand via `make test-integration`, as described in
 | File | Workflow name | Triggers | What it proves |
 | --- | --- | --- | --- |
 | `.github/workflows/test.yml` | `CI` | push / PR to `main`, manual | `go.mod` + `go.sum` are tidy, the tree vets and builds (including the integration-tagged test file), the tests pass under the race detector in shuffled order on Go 1.27 **and** Go stable, the library package keeps ≥ 90% statement coverage, and the CLI links |
-| `.github/workflows/lint.yml` | `Lint` | push / PR to `main`, manual | `golangci-lint` v2.15.0, using this repository's `.golangci.yml`, reports no findings |
+| `.github/workflows/lint.yml` | `Lint` | push / PR to `main`, manual | `golangci-lint` v2.16.0, using this repository's `.golangci.yml`, reports no findings |
 | `.github/workflows/security.yml` | `Security` | push / PR to `main`, manual | no known vulnerability is reachable (govulncheck); gosec and CodeQL `security-extended` results land in the Security tab |
 | `.github/workflows/release.yml` | `Release` | tag `v*` | GoReleaser publishes CLI archives, a checksum file and a grouped changelog on the GitHub release |
 
 Every workflow declares least-privilege `permissions:` (read-only by default;
 `contents: write` only in `release.yml`, `security-events: write` only in the
-SARIF/CodeQL jobs) and pins action **major** versions — no `@master`/`@main`
+SARIF/CodeQL jobs) and pins every action to a full commit SHA, with the
+release it names in a trailing comment — no floating tags, no `@master`/`@main`
 refs. The only credential used anywhere is the workflow-scoped
 `GITHUB_TOKEN`; no other secret exists, and none is needed.
 
@@ -235,7 +236,7 @@ network beyond the Go module proxy.
 | --- | --- | --- | --- |
 | Release schema | GoReleaser **v2.20.2** (`go install github.com/goreleaser/goreleaser/v2@latest`) | `goreleaser check` | `1 configuration file(s) validated` |
 | Release assets, without publishing | GoReleaser **v2.20.2** | `goreleaser release --snapshot --clean --skip=publish` | 22 archives plus `adcs-go_<version>_checksums.txt` in `dist/` |
-| Lint configuration | golangci-lint **v2.15.0** (exactly what `lint.yml` pins) | `golangci-lint config verify` | no output, exit 0 |
+| Lint configuration | golangci-lint **v2.16.0** (exactly what `lint.yml` pins) | `golangci-lint config verify` | no output, exit 0 |
 | Workflow syntax, expressions, shell | **actionlint 1.7.12** | `actionlint .github/workflows/*.yml` | no findings |
 | YAML parses | Python 3 + PyYAML 6.0.3 | `python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' <file>` | exits 0 |
 | JSON parses | Python 3 | `python3 -c 'import json; json.load(open("renovate.json"))'` | exits 0 |
@@ -249,17 +250,17 @@ Two of these runs caught real defects before the workflows ever executed:
   they are absent from the matrix rather than being listed and failing the
   release.
 
-The local versions are not the CI ones: the workflows pin action majors and pass
-`version: v2.15.0` / `~> v2` to the actions, so CI always runs a current release
-of each tool. The point of the table is that the *configuration* was proven valid
-against a concrete version that can be reinstalled.
+The local versions are not the CI ones: the workflows pin actions to commit
+SHAs and pass `version: v2.16.0` / `~> v2` to the actions, so CI always runs a
+current release of each tool. The point of the table is that the *configuration*
+was proven valid against a concrete version that can be reinstalled.
 
 ## Changing the pipeline
 
 - Keep job names stable — branch protection references them by string.
 - Keep `COVERAGE_FLOOR` identical in `test.yml` and the `Makefile`; the two are
   meant to fail at the same point.
-- Any new workflow needs an explicit `permissions:` block and pinned action
-  majors. Do not introduce a second credential.
+- Any new workflow needs an explicit `permissions:` block and actions pinned to
+  commit SHAs. Do not introduce a second credential.
 - After changing release assets, update the table above: the names are quoted
   from real GoReleaser output, not from its defaults.
