@@ -1327,10 +1327,6 @@ func TestSCEPEnrollSuccess(t *testing.T) {
 		t.Error("RequestID is empty")
 	}
 
-	if response.FailReason != "" {
-		t.Errorf("FailReason = %q, want it empty", response.FailReason)
-	}
-
 	certificate, err := parsePEMCertificate(response.Certificate)
 	if err != nil {
 		t.Fatalf("parse the issued certificate: %v", err)
@@ -1401,22 +1397,31 @@ func TestSCEPEnrollFailure(t *testing.T) {
 	csrDER := scepTestCSRForOptions(t, options)
 
 	response, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
-	if err != nil {
-		t.Fatalf("Enroll() = %v, want no error", err)
+	if response != nil {
+		t.Errorf("Enroll() response = %+v, want nil for a refusal", response)
 	}
 
-	if response.Status != StatusError {
-		t.Fatalf("Status = %s, want error", response.Status)
+	if !errors.Is(err, ErrRequestDenied) {
+		t.Fatalf("Enroll() = %v, want ErrRequestDenied", err)
+	}
+
+	disposition, ok := errors.AsType[*DispositionError](err)
+	if !ok {
+		t.Fatalf("Enroll() = %T, want *DispositionError", err)
+	}
+
+	if disposition.Status != StatusDenied {
+		t.Errorf("Status = %s, want denied", disposition.Status)
+	}
+
+	if disposition.TransactionID == "" {
+		t.Error("TransactionID is empty, so the refused request cannot be traced")
 	}
 
 	for _, want := range []string{"badRequest (2)", "the request was not authorised"} {
-		if !strings.Contains(response.FailReason, want) {
-			t.Errorf("FailReason = %q, want it to contain %q", response.FailReason, want)
+		if !strings.Contains(disposition.Message, want) {
+			t.Errorf("Message = %q, want it to contain %q", disposition.Message, want)
 		}
-	}
-
-	if len(response.Certificate) != 0 {
-		t.Error("Certificate is set for a refused request")
 	}
 }
 
@@ -2029,16 +2034,6 @@ func scepTestDegenerateWithoutCertificates() ([]byte, error) {
 	return signed.Finish()
 }
 
-// scepTestPollOptions returns the options that poll a pending request made with
-// the given enrollment material.
-func scepTestPollOptions(options SCEPOptions, requestID string, subject pkix.Name) SCEPPollOptions {
-	return SCEPPollOptions{
-		RequestID:  requestID,
-		Subject:    subject,
-		SelfSigned: options.SelfSigned,
-	}
-}
-
 // scepTestPendingThen polls: the enrollment is answered as pending and every
 // poll is answered by answer.
 func scepTestPendingThen(
@@ -2071,8 +2066,9 @@ func TestSCEPPollSuccess(t *testing.T) {
 	})
 
 	options := scepTestOptions(t, scepTestRSAKey(t))
+	csrDER := scepTestCSRForOptions(t, options)
 
-	pending, err := scepTestClient(t, server).Enroll(t.Context(), scepTestCSRForOptions(t, options), options)
+	pending, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
 	if err != nil {
 		t.Fatalf("Enroll() = %v, want no error", err)
 	}
@@ -2081,16 +2077,13 @@ func TestSCEPPollSuccess(t *testing.T) {
 		t.Fatalf("the enrollment Status = %s, want pending", pending.Status)
 	}
 
-	response, err := scepTestClient(t, server).Poll(
-		t.Context(),
-		scepTestPollOptions(options, pending.RequestID, subject),
-	)
+	response, err := scepTestClient(t, server).Poll(t.Context(), pending.RequestID, csrDER, options)
 	if err != nil {
 		t.Fatalf("Poll() = %v, want no error", err)
 	}
 
 	if response.Status != StatusIssued {
-		t.Fatalf("Status = %s, want issued (%s)", response.Status, response.FailReason)
+		t.Fatalf("Status = %s, want issued", response.Status)
 	}
 
 	block, _ := pem.Decode(response.Certificate)
@@ -2119,23 +2112,19 @@ func TestSCEPPollStillPending(t *testing.T) {
 
 	authority := newSCEPTestCA(t)
 
-	subject := pkix.Name{CommonName: "requestor.example.com"}
-
 	server := scepTestPendingThen(t, authority, func(request *scepTestRequest) []byte {
 		return scepTestSignedReply(t, authority, nil, scepTestAttributes(t, request, scep.PENDING), false)
 	})
 
 	options := scepTestOptions(t, scepTestRSAKey(t))
+	csrDER := scepTestCSRForOptions(t, options)
 
-	pending, err := scepTestClient(t, server).Enroll(t.Context(), scepTestCSRForOptions(t, options), options)
+	pending, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
 	if err != nil {
 		t.Fatalf("Enroll() = %v, want no error", err)
 	}
 
-	response, err := scepTestClient(t, server).Poll(
-		t.Context(),
-		scepTestPollOptions(options, pending.RequestID, subject),
-	)
+	response, err := scepTestClient(t, server).Poll(t.Context(), pending.RequestID, csrDER, options)
 	if err != nil {
 		t.Fatalf("Poll() = %v, want no error", err)
 	}
@@ -2156,33 +2145,42 @@ func TestSCEPPollRefused(t *testing.T) {
 
 	authority := newSCEPTestCA(t)
 
-	subject := pkix.Name{CommonName: "requestor.example.com"}
-
 	server := scepTestPendingThen(t, authority, func(request *scepTestRequest) []byte {
 		return scepTestFailureReply(t, authority, request, scep.BadRequest, "the request was rejected")
 	})
 
 	options := scepTestOptions(t, scepTestRSAKey(t))
+	csrDER := scepTestCSRForOptions(t, options)
 
-	pending, err := scepTestClient(t, server).Enroll(t.Context(), scepTestCSRForOptions(t, options), options)
+	pending, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
 	if err != nil {
 		t.Fatalf("Enroll() = %v, want no error", err)
 	}
 
-	response, err := scepTestClient(t, server).Poll(
-		t.Context(),
-		scepTestPollOptions(options, pending.RequestID, subject),
-	)
-	if err != nil {
-		t.Fatalf("Poll() = %v, want no error", err)
+	response, err := scepTestClient(t, server).Poll(t.Context(), pending.RequestID, csrDER, options)
+	if response != nil {
+		t.Errorf("Poll() response = %+v, want nil for a refusal", response)
 	}
 
-	if response.Status != StatusError {
-		t.Fatalf("Status = %s, want error", response.Status)
+	if !errors.Is(err, ErrRequestDenied) {
+		t.Fatalf("Poll() = %v, want ErrRequestDenied", err)
 	}
 
-	if !strings.Contains(response.FailReason, "badRequest") {
-		t.Errorf("FailReason = %q, want it to name badRequest", response.FailReason)
+	disposition, ok := errors.AsType[*DispositionError](err)
+	if !ok {
+		t.Fatalf("Poll() = %T, want *DispositionError", err)
+	}
+
+	if disposition.Status != StatusDenied {
+		t.Errorf("Status = %s, want denied", disposition.Status)
+	}
+
+	if disposition.TransactionID != pending.RequestID {
+		t.Errorf("TransactionID = %q, want the pending request's %q", disposition.TransactionID, pending.RequestID)
+	}
+
+	if !strings.Contains(disposition.Message, "badRequest") {
+		t.Errorf("Message = %q, want it to name badRequest", disposition.Message)
 	}
 }
 
@@ -2194,8 +2192,6 @@ func TestSCEPPollRequestShape(t *testing.T) {
 
 	authority := newSCEPTestCA(t)
 
-	subject := pkix.Name{CommonName: "requestor.example.com"}
-
 	var polled *scepTestRequest
 
 	server := scepTestPendingThen(t, authority, func(request *scepTestRequest) []byte {
@@ -2205,16 +2201,14 @@ func TestSCEPPollRequestShape(t *testing.T) {
 	})
 
 	options := scepTestOptions(t, scepTestRSAKey(t))
+	csrDER := scepTestCSRForOptions(t, options)
 
-	pending, err := scepTestClient(t, server).Enroll(t.Context(), scepTestCSRForOptions(t, options), options)
+	pending, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
 	if err != nil {
 		t.Fatalf("Enroll() = %v, want no error", err)
 	}
 
-	if _, err := scepTestClient(t, server).Poll(
-		t.Context(),
-		scepTestPollOptions(options, pending.RequestID, subject),
-	); err != nil {
+	if _, err := scepTestClient(t, server).Poll(t.Context(), pending.RequestID, csrDER, options); err != nil {
 		t.Fatalf("Poll() = %v, want no error", err)
 	}
 
@@ -2244,13 +2238,81 @@ func TestSCEPPollRequestShape(t *testing.T) {
 		t.Error("the poll names the wrong issuer: it must name the CA that issues")
 	}
 
-	want, err := nameDER(subject)
+	request, err := x509.ParseCertificateRequest(csrDER)
 	if err != nil {
-		t.Fatalf("encode the expected subject: %v", err)
+		t.Fatalf("parse the CSR: %v", err)
 	}
 
-	if !bytes.Equal(names.Subject.FullBytes, want) {
-		t.Errorf("the poll names subject %x, want %x", names.Subject.FullBytes, want)
+	if !bytes.Equal(names.Subject.FullBytes, request.RawSubject) {
+		t.Errorf("the poll names subject %x, want the CSR's %x", names.Subject.FullBytes, request.RawSubject)
+	}
+}
+
+// TestSCEPPollNamesTheCSRSubjectVerbatim checks that a poll repeats the subject
+// bytes the CSR carries instead of re-encoding the parsed name: pkix.Name drops
+// attributes it does not model, so a re-encoded subject could name something
+// other than what was requested.
+func TestSCEPPollNamesTheCSRSubjectVerbatim(t *testing.T) {
+	t.Parallel()
+
+	authority := newSCEPTestCA(t)
+
+	var polled *scepTestRequest
+
+	server := scepTestPendingThen(t, authority, func(request *scepTestRequest) []byte {
+		polled = request
+
+		return scepTestSignedReply(t, authority, nil, scepTestAttributes(t, request, scep.PENDING), false)
+	})
+
+	options := scepTestOptions(t, scepTestRSAKey(t))
+	key := scepTestSigner(t, options.SelfSigned)
+
+	// The emailAddress attribute is a standard name pkix.Name does not carry in
+	// its structured fields, so encoding the parsed name back to DER loses it.
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{
+			CommonName: "requestor.example.com",
+			ExtraNames: []pkix.AttributeTypeAndValue{{
+				Type:  asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1},
+				Value: "requestor@example.com",
+			}},
+		},
+	}, key)
+	if err != nil {
+		t.Fatalf("create the CSR: %v", err)
+	}
+
+	request, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		t.Fatalf("parse the CSR: %v", err)
+	}
+
+	pending, err := scepTestClient(t, server).Enroll(t.Context(), csrDER, options)
+	if err != nil {
+		t.Fatalf("Enroll() = %v, want no error", err)
+	}
+
+	if _, err := scepTestClient(t, server).Poll(t.Context(), pending.RequestID, csrDER, options); err != nil {
+		t.Fatalf("Poll() = %v, want no error", err)
+	}
+
+	if polled == nil {
+		t.Fatal("the endpoint received no poll")
+	}
+
+	// IssuerAndSubject ::= SEQUENCE { issuer Name, subject Name }
+	var names struct {
+		Issuer  asn1.RawValue
+		Subject asn1.RawValue
+	}
+
+	if _, err := asn1.Unmarshal(polled.pollContent, &names); err != nil {
+		t.Fatalf("parse the polled IssuerAndSubject: %v", err)
+	}
+
+	if !bytes.Equal(names.Subject.FullBytes, request.RawSubject) {
+		t.Errorf("the poll names subject %x, want the CSR's raw subject %x", names.Subject.FullBytes, request.RawSubject)
 	}
 }
 
@@ -2262,19 +2324,34 @@ func TestSCEPPollValidation(t *testing.T) {
 	client := scepTestClient(t, server)
 
 	options := scepTestOptions(t, scepTestRSAKey(t))
-	subject := pkix.Name{CommonName: "requestor.example.com"}
+	csrDER := scepTestCSRForOptions(t, options)
 
 	testCases := map[string]struct {
-		options SCEPPollOptions
+		requestID string
+		csr       []byte
+		options   SCEPOptions
+		want      error
 	}{
 		"no request id": {
-			options: scepTestPollOptions(options, "", subject),
+			csr:     csrDER,
+			options: options,
+			want:    ErrInvalidConfig,
 		},
-		"no subject": {
-			options: scepTestPollOptions(options, "an-id", pkix.Name{}),
+		"no CSR": {
+			requestID: "an-id",
+			options:   options,
+			want:      ErrInvalidCSR,
+		},
+		"garbage CSR": {
+			requestID: "an-id",
+			csr:       []byte("not a request"),
+			options:   options,
+			want:      ErrInvalidCSR,
 		},
 		"no requestor certificate": {
-			options: SCEPPollOptions{RequestID: "an-id", Subject: subject},
+			requestID: "an-id",
+			csr:       csrDER,
+			want:      ErrInvalidConfig,
 		},
 	}
 
@@ -2282,9 +2359,9 @@ func TestSCEPPollValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := client.Poll(t.Context(), testCase.options)
-			if !errors.Is(err, ErrInvalidConfig) {
-				t.Errorf("Poll() = %v, want ErrInvalidConfig", err)
+			_, err := client.Poll(t.Context(), testCase.requestID, testCase.csr, testCase.options)
+			if !errors.Is(err, testCase.want) {
+				t.Errorf("Poll() = %v, want %v", err, testCase.want)
 			}
 		})
 	}
@@ -2324,11 +2401,14 @@ func TestSCEPPollNoIssuer(t *testing.T) {
 		t.Fatalf("build the GetCACert reply: %v", err)
 	}
 
-	_, err = scepTestClient(t, server).Poll(t.Context(), scepTestPollOptions(
-		scepTestOptions(t, scepTestRSAKey(t)),
+	options := scepTestOptions(t, scepTestRSAKey(t))
+
+	_, err = scepTestClient(t, server).Poll(
+		t.Context(),
 		"an-id",
-		pkix.Name{CommonName: "requestor.example.com"},
-	))
+		scepTestCSRForOptions(t, options),
+		options,
+	)
 	if !errors.Is(err, ErrUnexpectedResponse) {
 		t.Errorf("Poll() = %v, want ErrUnexpectedResponse", err)
 	}

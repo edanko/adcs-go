@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"errors"
@@ -94,19 +93,21 @@ type SCEPClient struct {
 	core
 }
 
-// SCEPOptions is the requestor-side material a SCEP enrollment needs.
+// SCEPOptions is the requestor-side material a SCEP enrollment or poll needs.
 //
 // SCEP signs each pkiMessage with a certificate the client already holds. A
 // client that has none yet uses a locally generated self-signed certificate,
 // which is what [SCEPClient.Enroll] expects: it is not transmitted as a
 // credential, it is the certificate the CA encrypts the issued certificate to.
+// The same certificate and key sign a [SCEPClient.Poll].
 type SCEPOptions struct {
 	// Challenge is the shared secret the registration authority (NDES) issued
 	// for this enrollment. It is placed in the challengePassword attribute of
 	// the certificate signing request, which the request's self-signature covers:
 	// the request is rebuilt and re-signed to carry it, so the request has to be
 	// made with the same key as SelfSigned. An empty value omits the attribute,
-	// which only a CA that authorises enrollment another way accepts.
+	// which only a CA that authorises enrollment another way accepts. A poll
+	// ignores it.
 	Challenge string
 	// SelfSigned is the requestor certificate that signs the SCEP messages, and
 	// its private key. The certificate is not required to be issued by the CA
@@ -116,39 +117,17 @@ type SCEPOptions struct {
 	SelfSigned *tls.Certificate
 }
 
-// SCEPPollOptions identifies a pending SCEP request to poll for.
+// SCEPResponse is the answer of a CA to a SCEP PKCSReq or CertPoll: the issued
+// certificate, or the queue state of a request awaiting approval.
 //
-// A CA may hold an enrollment for approval instead of issuing or refusing it,
-// and answers the PKCSReq with a CertRep whose status is pending. Resolving it
-// later means asking again for the certificate that request was for, which is
-// what [SCEPClient.Poll] does: the same transaction id, the names of the CA and
-// of the requested certificate in place of the signing request, and a fresh
-// nonce.
-type SCEPPollOptions struct {
-	// RequestID is the transaction identifier the pending response reported, as
-	// [SCEPResponse.RequestID]. It is what ties the poll to the waiting request.
-	RequestID string
-	// Subject names the certificate that was requested. SCEP repeats it because
-	// the poll carries no signing request to read it from.
-	Subject pkix.Name
-	// SelfSigned is the requestor certificate and key that signed the original
-	// request, which must be the same material: the CA encrypts the answer to
-	// it and authenticates the poll against it.
-	SelfSigned *tls.Certificate
-}
-
-// SCEPResponse is the answer of a CA to a SCEP PKCSReq: the issued certificate,
-// the queue state of a request awaiting approval, or the CA's explanation of a
-// refusal.
-//
-// Unlike the web-enrollment and enrollment-service clients, a SCEP refusal is
-// reported here rather than as an error: the CA's CertRep is the answer to the
-// request, and its pkiStatus is part of the protocol data. An error is returned
-// only when no CertRep could be obtained or understood.
+// A refusal is a [*DispositionError] wrapping [ErrRequestDenied], the same as a
+// refusal over the web-enrollment pages or a SOAP fault of the enrollment web
+// service; the CertRep's failInfo and failInfoText are its Message, and its
+// transaction id is its TransactionID. An error that is not a
+// *DispositionError means no usable CertRep was obtained.
 type SCEPResponse struct {
 	// Status is the outcome the CertRep reports: [StatusIssued] for a
-	// certificate, [StatusPending] for a request the CA queued for approval,
-	// and [StatusError] for a refusal.
+	// certificate, or [StatusPending] for a request the CA queued for approval.
 	Status Status
 	// Certificate is the issued certificate in PEM encoding. It is set only
 	// when Status is [StatusIssued].
@@ -158,12 +137,8 @@ type SCEPResponse struct {
 	// CertRep carried only the leaf.
 	Chain []byte
 	// RequestID is the SCEP transaction identifier the request used, which a
-	// later CertPoll for a pending request must carry.
+	// later [SCEPClient.Poll] for a pending request must carry.
 	RequestID string
-	// FailReason names the failInfo the CA reported for a refusal, with its
-	// failInfoText explanation when it attached one. It is set only when
-	// Status is [StatusError].
-	FailReason string
 }
 
 // NewSCEPClient returns a client for the SCEP endpoint named by cfg.BaseURL.
@@ -264,9 +239,9 @@ func (c *SCEPClient) GetCACert(ctx context.Context) ([]*x509.Certificate, error)
 // still a valid SCEP CA.
 //
 // Enrolling is not idempotent and is never retried: a retried PKCSReq could
-// issue a second certificate. A CertRep the CA produced is returned as a
-// [*SCEPResponse] with no error, whatever its status; an error means no usable
-// CertRep was obtained.
+// issue a second certificate. An issued or pending CertRep is returned as a
+// [*SCEPResponse] with no error; a refusal is a [*DispositionError] wrapping
+// [ErrRequestDenied], and any other error means no usable CertRep was obtained.
 func (c *SCEPClient) Enroll(
 	ctx context.Context,
 	csr []byte,
@@ -322,25 +297,42 @@ func (c *SCEPClient) Enroll(
 // until the CA issues or refuses it; nothing here decides how often to ask, so a
 // caller that wants to wait drives the loop and reads [Status] on each answer.
 //
+// requestID is the transaction identifier the pending response reported
+// ([SCEPResponse.RequestID]); csr is the request the enrollment was made with,
+// accepted in the same PEM and DER forms as [SCEPClient.Enroll]. SCEP repeats
+// the CA name and the requested subject in place of the signing request, and
+// the subject is read from the CSR's own DER, so the poll names exactly what the
+// enrollment named. opts.SelfSigned must be the requestor certificate and key
+// that signed the original request, and must carry the CSR's key; opts.Challenge
+// is ignored.
+//
 // The answer is interpreted exactly as an enrollment's is: the same CertRep
-// checks apply, and a still-pending answer is reported as [StatusPending] with
-// no error.
-func (c *SCEPClient) Poll(ctx context.Context, opts SCEPPollOptions) (*SCEPResponse, error) {
-	if opts.RequestID == "" {
+// checks apply, a still-pending answer is reported as [StatusPending] with no
+// error, and a refusal is a [*DispositionError] wrapping [ErrRequestDenied].
+func (c *SCEPClient) Poll(
+	ctx context.Context,
+	requestID string,
+	csr []byte,
+	opts SCEPOptions,
+) (*SCEPResponse, error) {
+	if requestID == "" {
 		return nil, fmt.Errorf(
-			"%w: SCEPPollOptions.RequestID is required: it is the transaction id the pending response reported",
+			"%w: a poll needs the transaction id the pending response reported",
 			ErrInvalidConfig,
 		)
 	}
 
-	if opts.Subject.String() == "" {
-		return nil, fmt.Errorf(
-			"%w: SCEPPollOptions.Subject is required: it names the certificate the original request was for",
-			ErrInvalidConfig,
-		)
+	requestDER, err := normalizeCSRDER(csr)
+	if err != nil {
+		return nil, err
 	}
 
-	certificate, signer, err := SCEPOptions{SelfSigned: opts.SelfSigned}.identity()
+	request, err := x509.ParseCertificateRequest(requestDER)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCSR, err)
+	}
+
+	certificate, signer, err := opts.identity()
 	if err != nil {
 		return nil, err
 	}
@@ -361,9 +353,9 @@ func (c *SCEPClient) Poll(ctx context.Context, opts SCEPPollOptions) (*SCEPRespo
 	}
 
 	payload, nonce, err := buildSCEPPollRequest(
-		scep.TransactionID(opts.RequestID),
+		scep.TransactionID(requestID),
 		issuer,
-		opts.Subject,
+		request.RawSubject,
 		certificate,
 		signer,
 		recipients,
@@ -380,9 +372,9 @@ func (c *SCEPClient) Poll(ctx context.Context, opts SCEPPollOptions) (*SCEPRespo
 
 	return parseSCEPCertRep(
 		message,
-		scep.TransactionID(opts.RequestID),
+		scep.TransactionID(requestID),
 		nonce,
-		certificate.PublicKey,
+		request.PublicKey,
 		certificate,
 		signer,
 		caCerts,
@@ -672,25 +664,17 @@ func buildSCEPRequest(
 // the nonce is fresh.
 func buildSCEPPollRequest(
 	requestID scep.TransactionID,
-	issuer pkix.Name,
-	subject pkix.Name,
+	issuerDER []byte,
+	subjectDER []byte,
 	certificate *x509.Certificate,
 	signer crypto.Signer,
 	recipients []*x509.Certificate,
 	digest asn1.ObjectIdentifier,
 ) ([]byte, scep.SenderNonce, error) {
-	issuerName, err := nameDER(issuer)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	subjectName, err := nameDER(subject)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// IssuerAndSubject ::= SEQUENCE { issuer Name, subject Name }
-	content := derSequence(issuerName, subjectName)
+	// IssuerAndSubject ::= SEQUENCE { issuer Name, subject Name }. Both names
+	// are passed as the DER bytes a certificate or CSR already carries, so the
+	// poll repeats them byte for byte.
+	content := derSequence(issuerDER, subjectDER)
 
 	envelope, err := pkcs7.Encrypt(content, recipients)
 	if err != nil {
@@ -727,31 +711,18 @@ func buildSCEPPollRequest(
 	return payload, nonce, nil
 }
 
-// nameDER encodes a distinguished name the way a certificate carries one, so
-// that a Name built here is byte-identical to the one SCEP compares it against.
-func nameDER(name pkix.Name) ([]byte, error) {
-	encoded, err := asn1.Marshal(name.ToRDNSequence())
-	if err != nil {
-		return nil, fmt.Errorf("adcs: encode the SCEP distinguished name: %w", err)
-	}
-
-	return encoded, nil
-}
-
-// caIssuerName returns the subject of the certificate authority a SCEP
-// enrollment requests from.
-//
-// The poll names the CA that will issue, which is the certificate carrying the
-// CA basic constraint: GetCACert answers with the registration authority's
+// caIssuerName returns the DER-encoded subject name of the CA that will issue
+// the certificate a poll asks for, which is the certificate carrying the CA
+// basic constraint: GetCACert answers with the registration authority's
 // certificates as well, and those are not the issuer.
-func caIssuerName(caCerts []*x509.Certificate) (pkix.Name, error) {
+func caIssuerName(caCerts []*x509.Certificate) ([]byte, error) {
 	for _, certificate := range caCerts {
 		if certificate.BasicConstraintsValid && certificate.IsCA {
-			return certificate.Subject, nil
+			return certificate.RawSubject, nil
 		}
 	}
 
-	return pkix.Name{}, fmt.Errorf(
+	return nil, fmt.Errorf(
 		"%w: the CA returned no certificate authority certificate to poll against",
 		ErrUnexpectedResponse,
 	)
@@ -872,11 +843,11 @@ func parseSCEPCertRep(
 			return nil, err
 		}
 
-		return &SCEPResponse{
-			Status:     StatusError,
-			RequestID:  string(transactionID),
-			FailReason: reason,
-		}, nil
+		return nil, &DispositionError{
+			Status:        StatusDenied,
+			TransactionID: string(transactionID),
+			Message:       reason,
+		}
 	default:
 		return nil, fmt.Errorf(
 			"%w: the SCEP CertRep reports unknown pkiStatus %q",
@@ -1119,7 +1090,7 @@ func addChallengePassword(
 			return nil, fmt.Errorf("%w: the request attributes are not tagged [0]", ErrInvalidCSR)
 		}
 
-		existing = withoutChallengeAttribute(attributes.content)
+		existing = withoutAttribute(attributes.content, oidChallengeAttribute)
 	}
 
 	// Attribute ::= SEQUENCE { type, values SET OF }
@@ -1146,31 +1117,6 @@ func addChallengePassword(
 	// that key is RSA (checked by [SCEPOptions.identity]), so the rebuilt request
 	// is signed with the one algorithm that can represent it.
 	return derSequence(newInfo, derAlgorithm(oidSHA256WithRSA), derBitString(signature)), nil
-}
-
-// withoutChallengeAttribute drops any existing challengePassword attribute so
-// that the rebuilt request carries exactly one.
-func withoutChallengeAttribute(attributes []byte) []byte {
-	kept := make([]byte, 0, len(attributes))
-
-	for remaining := attributes; len(remaining) > 0; {
-		attribute, rest := readDERValue(remaining)
-		if len(attribute.raw) == 0 {
-			// A malformed attribute ends the walk; the caller validated the
-			// request with crypto/x509, so this cannot normally happen.
-			break
-		}
-
-		var attributeType asn1.ObjectIdentifier
-		if _, err := asn1.Unmarshal(attribute.content, &attributeType); err != nil ||
-			!attributeType.Equal(oidChallengeAttribute) {
-			kept = append(kept, attribute.raw...)
-		}
-
-		remaining = rest
-	}
-
-	return kept
 }
 
 // newSCEPTransactionID returns the unique transaction identifier of one

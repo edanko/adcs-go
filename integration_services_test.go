@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -713,16 +714,13 @@ func TestIntegrationCESRenew(t *testing.T) {
 	}
 
 	// Build the renewal request from the certificate being replaced: it carries
-	// that certificate's subject and the extensions that make it a renewal for
-	// the same template. Issued-certificate-only extensions (subject key
-	// identifier, authority key identifier, CRL distribution points, AIA) are
-	// left out: they describe a certificate, not a request.
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject:         leaf.Subject,
-		ExtraExtensions: renewalRequestExtensions(leaf),
-	}, signer)
+	// that certificate's subject and the requestable extensions, so the renewed
+	// certificate is for the same template and the same names.
+	renewal := Renewal{Certificate: leaf, PrivateKey: signer}
+
+	csr, err := renewal.CSR()
 	if err != nil {
-		t.Fatalf("create the renewal request: %v", err)
+		t.Fatalf("Renewal.CSR() = %v, want no error", err)
 	}
 
 	cfg := serviceConfig(t, endpoint)
@@ -740,7 +738,7 @@ func TestIntegrationCESRenew(t *testing.T) {
 		t.Context(),
 		csr,
 		cmp.Or(os.Getenv(envCESRenewalTemplate), "User"),
-		Renewal{Certificate: leaf, PrivateKey: signer},
+		renewal,
 	)
 	if err != nil {
 		t.Fatalf("Renew() = %v, want no error", err)
@@ -771,32 +769,6 @@ func TestIntegrationCESRenew(t *testing.T) {
 
 	t.Logf("renewed %q (serial %v) into serial %v",
 		leaf.Subject, leaf.SerialNumber, renewed.SerialNumber)
-}
-
-// renewalRequestExtensions returns the extensions of an issued certificate that
-// also belong in a renewal request.
-//
-// A certificate carries extensions a request may not: its key identifiers, its
-// revocation and authority information. Copying those into a request produces a
-// request the enrollment service refuses, so only the ones that describe the
-// enrollment itself are kept.
-func renewalRequestExtensions(certificate *x509.Certificate) []pkix.Extension {
-	requestable := map[string]bool{
-		"2.5.29.15":            true, // key usage
-		"2.5.29.17":            true, // subject alternative name
-		"2.5.29.37":            true, // extended key usage
-		"1.3.6.1.4.1.311.21.7": true, // certificate template name
-	}
-
-	extensions := make([]pkix.Extension, 0, len(certificate.Extensions))
-
-	for _, extension := range certificate.Extensions {
-		if requestable[extension.Id.String()] {
-			extensions = append(extensions, extension)
-		}
-	}
-
-	return extensions
 }
 
 // TestIntegrationSCEP enrolls through a SCEP/NDES endpoint.
@@ -879,22 +851,20 @@ func TestIntegrationSCEP(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Enroll() = %v, want no error", err)
-	}
-
-	// A refusal is a status, not an error. An authority that requires a
-	// challenge password answers badRequest when none was supplied; that still
-	// proves the protocol layers work, so it is reported rather than failed only
-	// when the challenge was deliberately left unset.
-	if response.Status == StatusError {
-		if os.Getenv(envSCEPChallenge) == "" && strings.Contains(response.FailReason, "badRequest") {
+		// An authority that requires a challenge password answers badRequest
+		// when none was supplied; that still proves the protocol layers work, so
+		// it is reported rather than failed only when the challenge was
+		// deliberately left unset.
+		if os.Getenv(envSCEPChallenge) == "" &&
+			errors.Is(err, ErrRequestDenied) &&
+			strings.Contains(err.Error(), "badRequest") {
 			t.Skipf(
 				"the registration authority requires a challenge password (set %s to the password the NDES admin page at /certsrv/mscep_admin/ displays): %s",
-				envSCEPChallenge, response.FailReason,
+				envSCEPChallenge, err,
 			)
 		}
 
-		t.Fatalf("Enroll() was refused: %s", response.FailReason)
+		t.Fatalf("Enroll() = %v, want no error", err)
 	}
 
 	if response.Status == StatusPending {

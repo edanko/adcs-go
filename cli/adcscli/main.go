@@ -36,8 +36,6 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -196,7 +194,7 @@ type cesClient interface {
 // the registration authority queued for approval.
 type scepClient interface {
 	Enroll(ctx context.Context, csr []byte, opts adcs.SCEPOptions) (*adcs.SCEPResponse, error)
-	Poll(ctx context.Context, opts adcs.SCEPPollOptions) (*adcs.SCEPResponse, error)
+	Poll(ctx context.Context, requestID string, csr []byte, opts adcs.SCEPOptions) (*adcs.SCEPResponse, error)
 }
 
 // globalOptions holds the flags shared by every command.
@@ -1303,8 +1301,8 @@ func (a *app) cmdSCEPEnroll(ctx context.Context, opts globalOptions, args []stri
 // cmdSCEPPoll implements the scep-poll command.
 //
 // A SCEP poll repeats the names of the certificate requested rather than a
-// signing request, so the subject is read from the CSR the enrollment was made
-// with instead of being assembled from a name string.
+// signing request, so the CSR the enrollment was made with is passed again and
+// the library reads the subject from it.
 func (a *app) cmdSCEPPoll(ctx context.Context, opts globalOptions, args []string) int {
 	var (
 		flags     scepFlags
@@ -1349,14 +1347,7 @@ func (a *app) cmdSCEPPoll(ctx context.Context, opts globalOptions, args []string
 		return a.usageError(cmdSCEPPoll, errors.New("the certificate signing request is empty"))
 	}
 
-	subject, err := csrSubject(csr)
-	if err != nil {
-		return a.usageError(cmdSCEPPoll, err)
-	}
-
-	response, err := client.Poll(ctx, adcs.SCEPPollOptions{
-		RequestID:  requestID,
-		Subject:    subject,
+	response, err := client.Poll(ctx, requestID, csr, adcs.SCEPOptions{
 		SelfSigned: requestor,
 	})
 	if err != nil {
@@ -1392,20 +1383,6 @@ func loadRequestor(certPath, keyPath string) (*tls.Certificate, error) {
 		return nil, fmt.Errorf("loading the SCEP requestor certificate: %w", err)
 	}
 	return &pair, nil
-}
-
-// csrSubject returns the subject of a certificate signing request in PEM or DER
-// form.
-func csrSubject(csr []byte) (pkix.Name, error) {
-	der := csr
-	if block, _ := pem.Decode(csr); block != nil {
-		der = block.Bytes
-	}
-	request, err := x509.ParseCertificateRequest(der)
-	if err != nil {
-		return pkix.Name{}, fmt.Errorf("parsing the certificate signing request: %w", err)
-	}
-	return request.Subject, nil
 }
 
 // scepChallenge resolves the enrollment challenge password from the command
@@ -1476,9 +1453,9 @@ func (a *app) readChallengeFile(path string) (string, error) {
 
 // finishSCEP maps a SCEP CertRep onto the CLI's output and exit codes.
 //
-// A SCEP refusal is a status, not an error, so it is reported the same way a
-// denial from the other protocols is; a pending request exits 2 so a script can
-// retry it.
+// A refusal arrives here as a *DispositionError, which the caller reports and
+// maps to exit 3 like a denial from the other protocols; a pending request
+// exits 2 so a script can retry it.
 func (a *app) finishSCEP(response *adcs.SCEPResponse, outPath string) int {
 	switch response.Status {
 	case adcs.StatusIssued:
@@ -1504,13 +1481,6 @@ func (a *app) finishSCEP(response *adcs.SCEPResponse, outPath string) int {
 			a.errorf("the SCEP request is still pending")
 		}
 		return exitPending
-	case adcs.StatusError:
-		message := "the SCEP request was refused by the registration authority"
-		if response.FailReason != "" {
-			message += ": " + response.FailReason
-		}
-		a.errorf("%s", message)
-		return exitDenied
 	default:
 		a.errorf("the SCEP request reported status %s", response.Status)
 		return exitError

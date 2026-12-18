@@ -50,6 +50,28 @@ type PolicyResponse struct {
 	Authorities []CertificateAuthority
 }
 
+// FindPolicy returns the enrollment policy published under name.
+//
+// The comparison ignores case, as certificate template names do on the
+// certificate authority. The returned policy carries the name as the policy
+// service spelled it, which is what [EnrollmentClient.SubmitRequest] and
+// [EnrollmentClient.Renew] accept. It reports false when the response carries
+// no such policy, including when the response is nil or the collection is
+// reported unchanged.
+func (r *PolicyResponse) FindPolicy(name string) (EnrollmentPolicy, bool) {
+	if r == nil {
+		return EnrollmentPolicy{}, false
+	}
+
+	for _, policy := range r.Policies {
+		if strings.EqualFold(policy.Name, name) {
+			return policy, true
+		}
+	}
+
+	return EnrollmentPolicy{}, false
+}
+
 // EnrollmentPolicy is one certificate enrollment policy: what a client needs to
 // know to build a request for the certificate template it names.
 type EnrollmentPolicy struct {
@@ -208,6 +230,165 @@ func (a ClientAuthentication) String() string {
 	}
 
 	return strings.Join(names, "|")
+}
+
+// SelectEndpoint returns the enrollment service endpoint of p that a client
+// configured with cfg should use for a new enrollment.
+//
+// The endpoint is chosen among the authorities of p that grant enrollment
+// permission. An endpoint marked renewal-only is skipped: it accepts renewal
+// requests only. Of the remaining endpoints, the selector takes the one
+// accepting the authentication cfg can present; the lower Priority wins, and
+// the first endpoint in listing order wins a tie.
+//
+// The authentication matching follows how the client authenticates:
+//
+//   - AuthAuto, AuthBasic, AuthNTLM and AuthDigest are transport modes. They
+//     reach an endpoint advertising Anonymous, and also one advertising
+//     Kerberos when cfg carries a username and password, because an IIS
+//     transport-Kerberos endpoint accepts NTLM. Basic and Digest have no bit of
+//     their own: they are IIS options on an endpoint whose advertised transport
+//     the client reaches.
+//   - AuthKerberos reaches an endpoint advertising Kerberos only.
+//   - AuthUsernamePassword reaches an endpoint advertising UsernamePassword
+//     only.
+//   - A client certificate supplied through Config.ClientCertificate or
+//     Config.TLSConfig reaches an endpoint advertising Certificate, with any
+//     mode above. A certificate that only a custom Config.HTTPClient or
+//     Config.Transport presents is not visible here.
+//
+// It returns [ErrNoEndpoint] when the account may not enroll against the
+// policy's template (p.Enroll is false), when no authority grants enrollment
+// permission, or when no endpoint accepts the request and the client's
+// authentication. Use [EnrollmentPolicy.SelectRenewalEndpoint] for a key-based
+// renewal, which prefers the renewal-only endpoint.
+func (p EnrollmentPolicy) SelectEndpoint(cfg Config) (CertificateAuthorityURI, error) {
+	return p.selectEndpoint(cfg, false)
+}
+
+// SelectRenewalEndpoint returns the enrollment service endpoint of p that a
+// client configured with cfg should use for a key-based renewal.
+//
+// It applies the same permission, authentication and priority rules as
+// [EnrollmentPolicy.SelectEndpoint], with two differences: an endpoint marked
+// renewal-only is eligible, and it is preferred over an ordinary endpoint,
+// because it is the one installed for renewal. An ordinary endpoint is still
+// used when no renewal-only endpoint matches the client's authentication.
+func (p EnrollmentPolicy) SelectRenewalEndpoint(cfg Config) (CertificateAuthorityURI, error) {
+	return p.selectEndpoint(cfg, true)
+}
+
+// selectEndpoint implements SelectEndpoint and SelectRenewalEndpoint.
+func (p EnrollmentPolicy) selectEndpoint(cfg Config, renewal bool) (CertificateAuthorityURI, error) {
+	if !p.Enroll {
+		return CertificateAuthorityURI{}, fmt.Errorf(
+			"%w: policy %q is not open to enrollment by this account",
+			ErrNoEndpoint, p.Name,
+		)
+	}
+
+	acceptable := clientAuthenticationFor(cfg)
+
+	var (
+		best  CertificateAuthorityURI
+		found bool
+	)
+
+	for _, authority := range p.Authorities {
+		if !authority.EnrollPermission {
+			continue
+		}
+
+		for _, uri := range authority.URIs {
+			if !endpointAcceptable(uri, acceptable, renewal) {
+				continue
+			}
+
+			if !found || endpointPreferred(uri, best, renewal) {
+				best = uri
+				found = true
+			}
+		}
+	}
+
+	if !found {
+		request := "a new enrollment"
+		if renewal {
+			request = "a renewal"
+		}
+
+		return CertificateAuthorityURI{}, fmt.Errorf(
+			"%w: policy %q has no endpoint for %s that accepts the client's authentication (%s)",
+			ErrNoEndpoint, p.Name, request, acceptable,
+		)
+	}
+
+	return best, nil
+}
+
+// endpointAcceptable reports whether uri can serve a request of the given kind
+// for a client that can present the acceptable authentication.
+func endpointAcceptable(
+	uri CertificateAuthorityURI,
+	acceptable ClientAuthentication,
+	renewal bool,
+) bool {
+	if uri.RenewalOnly && !renewal {
+		return false
+	}
+
+	return uri.ClientAuthentication&acceptable != 0
+}
+
+// endpointPreferred reports whether candidate is a better choice than current.
+// A renewal-only endpoint is preferred for a renewal; then the lower priority
+// wins, and listing order keeps current on a tie.
+func endpointPreferred(candidate, current CertificateAuthorityURI, renewal bool) bool {
+	if renewal && candidate.RenewalOnly != current.RenewalOnly {
+		return candidate.RenewalOnly
+	}
+
+	return candidate.Priority < current.Priority
+}
+
+// clientAuthenticationFor returns the endpoint authentication a client built
+// from cfg can present.
+func clientAuthenticationFor(cfg Config) ClientAuthentication {
+	var mask ClientAuthentication
+
+	switch cfg.Auth {
+	case AuthAuto, AuthBasic, AuthNTLM, AuthDigest:
+		mask |= ClientAuthenticationAnonymous
+		if cfg.Username != "" && cfg.Password != "" {
+			mask |= ClientAuthenticationKerberos
+		}
+	case AuthKerberos:
+		mask |= ClientAuthenticationKerberos
+	case AuthUsernamePassword:
+		mask |= ClientAuthenticationUsernamePassword
+	default:
+		// An unknown mode reaches nothing; the constructors reject cfg.
+	}
+
+	if presentsClientCertificate(cfg) {
+		mask |= ClientAuthenticationCertificate
+	}
+
+	return mask
+}
+
+// presentsClientCertificate reports whether cfg supplies a client certificate
+// to the TLS handshake through either of the fields the package reads.
+func presentsClientCertificate(cfg Config) bool {
+	if cfg.ClientCertificate != nil {
+		return true
+	}
+
+	if cfg.TLSConfig == nil {
+		return false
+	}
+
+	return len(cfg.TLSConfig.Certificates) > 0 || cfg.TLSConfig.GetClientCertificate != nil
 }
 
 // NewPolicyClient returns a client for the CEP endpoint named by cfg.BaseURL,
