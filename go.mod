@@ -30,15 +30,15 @@ require (
 	// smallstep/pkcs7 builds and parses the CMS SignedData and EnvelopedData
 	// layers of a SCEP pkiMessage. It is pinned to the version smallstep/scep
 	// itself requires, so the two share one CMS implementation.
-	github.com/smallstep/pkcs7 v0.2.3
+	github.com/smallstep/pkcs7 v0.3.0
 	// smallstep/scep supplies the SCEP message, status and failInfo types and
 	// the CA-certificate and certificate-selector helpers; it is a server-side
 	// library, so the client message construction lives in this package on top
 	// of smallstep/pkcs7. The two are direct requirements because both are
 	// imported directly and their exported API is part of this package's
 	// implementation.
-	github.com/smallstep/scep v0.1.0
-	golang.org/x/net v0.63.0
+	github.com/smallstep/scep v0.2.0
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -48,5 +48,5 @@ require (
 	github.com/jcmturner/gofork v1.7.6 // indirect
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 )
