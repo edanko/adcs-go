@@ -8,6 +8,30 @@ and this project adheres to
 
 ## [Unreleased]
 
+Nothing yet. Changes for the next release are added here.
+
+## [1.2.0] - 2026-12-18
+
+### Breaking changes vs v1.1.0
+
+The SCEP client shipped in v1.1.0 with two conventions that differed from the
+other protocols; this release corrects them while that API is still new.
+
+- **`SCEPClient.Poll` signature.** It now takes the pending transaction id, the
+  CSR the enrollment was made with and the requestor options:
+  `Poll(ctx, requestID, csr, opts)`. The subject is read from the CSR's raw DER,
+  so the poll names exactly what the enrollment named, and the expected issued
+  key is the CSR's. `SCEPPollOptions` is removed. Callers that built
+  `SCEPPollOptions{RequestID, Subject, SelfSigned}` should pass the original
+  CSR and `SCEPOptions{SelfSigned: ...}` instead.
+- **SCEP refusals are errors**, uniformly with the other protocols: a CertRep
+  whose pkiStatus is failure returns a `*DispositionError` wrapping
+  `ErrRequestDenied`, with the failInfo and failInfoText in `Message` and the
+  transaction id in the new `DispositionError.TransactionID`. `SCEPResponse` no
+  longer carries `StatusError` or `FailReason`; it reports only `StatusIssued`
+  and `StatusPending`. `adcscli` calls that checked for status `error` should
+  treat the error like any other denial (exit code 3 is unchanged).
+
 ### Added
 
 - **Policy selection helpers.** `PolicyResponse.FindPolicy` resolves a template
@@ -28,17 +52,6 @@ and this project adheres to
 
 ### Changed
 
-- **SCEP refusals are errors**, uniformly with the other protocols: a CertRep
-  whose pkiStatus is failure returns a `*DispositionError` wrapping
-  `ErrRequestDenied`, with the failInfo and failInfoText in `Message` and the
-  transaction id in `TransactionID`, instead of a `SCEPResponse` carrying
-  `StatusError` and `FailReason`. `SCEPResponse` now reports only `StatusIssued`
-  and `StatusPending`.
-- **`SCEPClient.Poll`** now takes the pending transaction id, the CSR the
-  enrollment was made with and the requestor options:
-  `Poll(ctx, requestID, csr, opts)`. The subject is read from the CSR's raw DER
-  so the poll names exactly what the enrollment named; `SCEPPollOptions` is
-  removed.
 - **The `policies` CLI command** derives its CES URI from the highest-priority
   endpoint that is not renewal-only, instead of the first endpoint listed, and
   its AUTH column lists each endpoint's authentication with renewal-only
@@ -517,6 +530,7 @@ changelog; formatting only.
 Legacy releases at `github.com/jimmypw/adcs` were untracked in the changelog.
 See the upstream git history.
 
-[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/edanko/adcs-go/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/edanko/adcs-go/releases/tag/v1.2.0
 [1.1.0]: https://github.com/edanko/adcs-go/releases/tag/v1.1.0
 [1.0.0]: https://github.com/edanko/adcs-go/releases/tag/v1.0.0

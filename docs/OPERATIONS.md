@@ -222,8 +222,11 @@ Afterwards verify, in this order:
 Releases after the first follow the same sequence: stamp the CHANGELOG's
 `Unreleased` heading with the new version and date (and move the `Unreleased`
 comparison link), get the change merged to `main`, wait for the CI run on that
-commit, then tag and push. `v1.1.0` is the first of those: the CEP, CES and
-SCEP clients with key-based renewal and every authentication mode.
+commit, then tag and push. `v1.1.0` was the first of those: the CEP, CES and
+SCEP clients with key-based renewal and every authentication mode. `v1.2.0`
+followed with endpoint selection, `Renewal.CSR` and a corrected SCEP API; a
+release that changes an API introduced in an earlier 1.x release opens its
+CHANGELOG with a `Breaking changes vs <previous>` section, as `v1.2.0` does.
 
 ## Running the integration test against a lab CA
 
