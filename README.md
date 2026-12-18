@@ -53,9 +53,10 @@ exposes them.
   requires — the request names the old certificate in its
   `szOID_RENEWAL_CERTIFICATE` attribute and is signed by the key of the
   certificate being renewed, never transmitted — and send it with the
-  `#PKCS7` token value type. A live CA accepts the request; whether a given
-  deployment completes the renewal additionally depends on its server-side
-  key-based-renewal configuration.
+  `#PKCS7` token value type. A live CA accepts the request and issues the
+  renewed certificate (`TestIntegrationCESRenew`); the CSR must already use the
+  key of the certificate being renewed, and the template must match it. The
+  deployment additionally needs its server-side key-based-renewal configuration.
 - Lists the available templates with their enrollment settings parsed into typed
   values: key spec, key flags, enrollment flags, private-key flags, subject
   flags, RA signature count, crypto providers and the certificate-type extension.
@@ -63,9 +64,10 @@ exposes them.
   (`AuthAuto`, `AuthBasic`, `AuthNTLM`), HTTP Digest (`AuthDigest`, RFC 7616,
   password never on the wire), real Kerberos with a SPNEGO service ticket
   (`AuthKerberos`), a WS-Security username token inside the SOAP message
-  (`AuthUsernamePassword`), or a TLS client certificate — the last verified for
-  CEP policy discovery against a key-based-renewal instance. All three clients
-  share the same transport, credentials, retry policy and error taxonomy.
+  (`AuthUsernamePassword`), or a TLS client certificate — the last verified end
+  to end for CEP policy discovery, CES certificate authentication and key-based
+  renewal. All four clients share the same transport, credentials, retry policy
+  and error taxonomy.
 - Retries transient failures on idempotent operations only, honouring
   `Retry-After`; never retries a submission, which would file a second request.
 - Configures TLS trust explicitly: a root CA as PEM or as a pool, or an advanced
@@ -392,7 +394,7 @@ adcscli -url https://ca.example.com/certsrv/ \
 
 | Command | Does |
 | --- | --- |
-| `policies` | List the CEP policies as a table with a header line: NAME, OID, SCHEMA, ENROLL, AUTO-ENROLL, KEY SPEC, MIN KEY, VALIDITY, RENEWAL, SUBJECT FLAGS, ENROLLMENT FLAGS, PRIVATE KEY FLAGS, GENERAL FLAGS, AUTH, CES URI. `-out`. The CES URI column is the `-ces-url` to give `enroll` and `query`. |
+| `policies` | List the CEP policies as a table with a header line: NAME, OID, SCHEMA, ENROLL, AUTO-ENROLL, KEY SPEC, MIN KEY, VALIDITY, RENEWAL, SUBJECT FLAGS, ENROLLMENT FLAGS, PRIVATE KEY FLAGS, GENERAL FLAGS, AUTH, CES URI. `-out`. The CES URI column is the `-ces-url` to give `enroll` and `query`: the highest-priority endpoint of the first authority that is not renewal-only. AUTH lists every endpoint of that authority in order, with `(renewal only)` marking one `enroll` and `query` must not use. |
 | `new` | Submit a CSR over web enrollment: `-csr PATH` (or `-` for stdin) or `-stdin`, `-template`, `-out`. |
 | `pending` | Check a web-enrollment request: `-requestid`, `-out`. |
 | `enroll` | Submit a CSR over CES: `-csr PATH` (or `-` for stdin) or `-stdin`, `-template`, `-out`. Add `-renew-cert` and `-renew-key` (both required together) to renew that certificate with its existing key instead of enrolling anew; the pair also serves as the TLS client certificate unless `-client-cert`/`-client-key` name another. |
@@ -457,8 +459,8 @@ command, and the value is case-insensitive:
 | `basic` | Sends the password as a Basic authorization header, pre-emptively. This transmits the password to the server, so use it only over TLS. |
 | `ntlm` | Performs NTLM/Negotiate only and never falls back to Basic, even when the server offers it. This is the mode to use where credentials must be provably kept out of cleartext. |
 | `username` | Sends a WS-Security username token inside the SOAP message, for a CEP or CES virtual directory installed with username authentication. The transport stays anonymous and the password is a plaintext token, so the endpoint must be `https`. Web enrollment rejects it. |
-| `digest` | Answers an HTTP Digest challenge (RFC 7616). The password never crosses the wire; the virtual directory must have Digest authentication enabled, and the account must be storable with reversible encryption. Available to all three clients; the live test exercises web enrollment. |
-| `kerberos` (alias `spnego`) | Obtains a Kerberos service ticket and presents it as a SPNEGO `Negotiate` token. Requires `-kerberos-realm` (or `ADCS_KERBEROS_REALM`) and a reachable KDC; `-kerberos-config` (or `ADCS_KERBEROS_CONFIG`) names a `krb5.conf` when DNS SRV discovery is not enough. Works with all three clients. |
+| `digest` | Answers an HTTP Digest challenge (RFC 7616). The password never crosses the wire; the virtual directory must have Digest authentication enabled, and the account must be storable with reversible encryption. Available to all four clients; the live test exercises web enrollment. |
+| `kerberos` (alias `spnego`) | Obtains a Kerberos service ticket and presents it as a SPNEGO `Negotiate` token. Requires `-kerberos-realm` (or `ADCS_KERBEROS_REALM`) and a reachable KDC; `-kerberos-config` (or `ADCS_KERBEROS_CONFIG`) names a `krb5.conf` when DNS SRV discovery is not enough. Works with all four clients. |
 
 `basic`, `ntlm`, `username`, `digest` and `kerberos` all require a username and a
 password; anonymous use is only possible with `auto`. The error for an unknown
@@ -550,7 +552,7 @@ fragment, `TLSSkipVerify` combined with a root CA, an unknown authentication
 mode, a fixed auth mode without credentials, or `AuthKerberos` without
 `KerberosRealm`. They perform no network I/O.
 
-Credentials are optional for all three: without a username and password the
+Credentials are optional for all four: without a username and password the
 clients run anonymously, and the services decide whether that is enough. A
 policy or enrollment service is normally configured to require authentication,
 so a missing credential usually surfaces as `ErrUnauthorized` on the first call,
@@ -561,20 +563,20 @@ not as a configuration error.
 ADCS endpoints are IIS endpoints, and IIS can be configured with a number of
 authentication schemes. `Config.Auth` selects the one the client uses; the
 deployment's own configuration decides which ones it will accept. Authentication
-is transport machinery, so the same modes serve all three clients — with one
+is transport machinery, so the same modes serve all four clients — with one
 exception: `AuthUsernamePassword` authorises the SOAP message, so it has no
-meaning for the web-enrollment pages.
+meaning for the web-enrollment pages or for SCEP.
 
 There are four families of credential exchange, plus a TLS-level mechanism that
 is not an `AuthMode` at all:
 
 | Family | Mode | What travels | Clients |
 | --- | --- | --- | --- |
-| Transport challenge | `AuthAuto`, `AuthBasic`, `AuthNTLM` | Basic credentials or the NTLM handshake | all three |
-| Transport challenge-response | `AuthDigest` | hashes of the credentials (RFC 7616) | all three |
-| Transport ticket | `AuthKerberos` | a Kerberos service ticket as a SPNEGO `Negotiate` token | all three |
-| Message token | `AuthUsernamePassword` | a WS-Security username token inside the SOAP header | policy and enrollment |
-| TLS client certificate | `Config.ClientCertificate` / `Config.TLSConfig` | an X.509 certificate in the handshake | CEP discovery (verified); CES accepts it and `Renew` builds the PKCS#7 renewal request |
+| Transport challenge | `AuthAuto`, `AuthBasic`, `AuthNTLM` | Basic credentials or the NTLM handshake | all four |
+| Transport challenge-response | `AuthDigest` | hashes of the credentials (RFC 7616) | all four |
+| Transport ticket | `AuthKerberos` | a Kerberos service ticket as a SPNEGO `Negotiate` token | all four |
+| Message token | `AuthUsernamePassword` | a WS-Security username token inside the SOAP header | policy and enrollment (rejected by web enrollment and SCEP) |
+| TLS client certificate | `Config.ClientCertificate` / `Config.TLSConfig` | an X.509 certificate in the handshake | verified end to end for CEP discovery, CES certificate-auth enrollment and key-based renewal |
 
 Every mode other than `AuthAuto` requires a username and a password, and
 `AuthKerberos` additionally requires `Config.KerberosRealm`. The constructors

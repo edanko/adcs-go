@@ -583,9 +583,12 @@ because the token is unprotected beyond TLS.
 **A `401` that looks like a wrong password.** For NTLM the package cannot
 distinguish a rejected credential from a hardened Extended Protection
 requirement, because both answer `401`. For any mode, check the endpoint's
-advertised type first: `adcscli policies` prints the authentication each CES URI
-advertises in its AUTH column. A mode mismatch — say `-auth username` against a
-`_Kerberos` directory — is far more common than a bad password.
+advertised type first: `adcscli policies` prints the authentication of each
+endpoint in its AUTH column, one entry per endpoint in listing order with
+`(renewal only)` marking endpoints that accept no new enrollment, and its CES URI
+column names the highest-priority endpoint that is not renewal-only. A mode
+mismatch — say `-auth username` against a `_Kerberos` directory — is far more
+common than a bad password.
 
 ## When ADCS scraping breaks
 

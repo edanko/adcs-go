@@ -23,15 +23,16 @@ Both families submit a PKCS#10 request, classify the CA's answer into the same
 find the CA and what they put on the wire, not in what a caller does with the
 result.
 
-The package exposes three concrete client types — `*Client`, `*PolicyClient` and
-`*EnrollmentClient` — and no interfaces, so a caller can declare the narrow
-interface its own code needs and the package stays free to add methods.
+The package exposes four concrete client types — `*Client`, `*PolicyClient`,
+`*EnrollmentClient` and `*SCEPClient` — and no interfaces, so a caller can
+declare the narrow interface its own code needs and the package stays free to
+add methods.
 
 ## Package layout
 
 | File | Responsibility |
 | --- | --- |
-| `doc.go` | Package documentation: the three protocol clients, the behaviour they share, and a CEP-to-CES quick example. |
+| `doc.go` | Package documentation: the four protocol clients, the behaviour they share, and a CEP-to-CES quick example. |
 | `config.go` | `Config`, `New`, `NewPolicyClient`, `NewEnrollmentClient`, configuration validation, construction of the one HTTP client and transport. |
 | `core.go` | `core`, the HTTP machinery every client embeds: one `*http.Client`, the normalized retry policy, the credential-carrying request builder and the one retry loop. |
 | `client.go` | `Client` and the web-enrollment operations: submit, check pending, retrieve certificate material, list templates. |
@@ -117,7 +118,7 @@ the shared transport is safe by design.
 
 ## The shared core
 
-The three clients differ only in what they send and how they read the answer. The
+The four clients differ only in what they send and how they read the answer. The
 HTTP client, the retry policy, the credentials and the retry loop are common to
 all of them, so they live in one unexported `core` type that each client embeds:
 
@@ -131,14 +132,14 @@ all of them, so they live in one unexported `core` type that each client embeds:
 | Request execution | `core.send` / `retrieve` for form operations, `core.exchange` for SOAP |
 
 Embedding rather than duplicating is the point: a fix to retry handling, TLS
-construction or error wrapping reaches web enrollment, CEP and CES alike, and the
-three clients cannot drift apart in behaviour a caller would expect to be
+construction or error wrapping reaches web enrollment, CEP, CES and SCEP alike,
+and the four clients cannot drift apart in behaviour a caller would expect to be
 identical. The SOAP path joins the same loop through `core.exchange`, which is
 the one place that deliberately does *not* turn a non-2xx response into an
 `HTTPError` before reading the body: a SOAP service reports a refused request as
 a fault in the body of a 500, so the body has to survive to the classifier.
 
-Configuration validation is shared the same way, not copied. All three
+Configuration validation is shared the same way, not copied. All four
 constructors call `normalizeConfig`, so the rules for `BaseURL`, credentials,
 `RootCAPEM` and contradictory TLS options are one function and cannot drift; an
 anonymous configuration is accepted for every client, and the server, not the
@@ -368,10 +369,10 @@ four families of them:
 
 | Family | Mode | Carried by | Clients |
 | --- | --- | --- | --- |
-| Transport challenge | `AuthAuto` (default), `AuthBasic`, `AuthNTLM` | Basic credentials or the NTLM handshake | all three |
-| Transport challenge-response | `AuthDigest` | hashes of the credentials, RFC 7616 | all three |
-| Transport ticket | `AuthKerberos` | a Kerberos service ticket as a SPNEGO `Negotiate` token | all three |
-| Message token | `AuthUsernamePassword` | a WS-Security username token in the SOAP header | policy and enrollment |
+| Transport challenge | `AuthAuto` (default), `AuthBasic`, `AuthNTLM` | Basic credentials or the NTLM handshake | all four |
+| Transport challenge-response | `AuthDigest` | hashes of the credentials, RFC 7616 | all four |
+| Transport ticket | `AuthKerberos` | a Kerberos service ticket as a SPNEGO `Negotiate` token | all four |
+| Message token | `AuthUsernamePassword` | a WS-Security username token in the SOAP header | policy and enrollment (rejected by web enrollment and SCEP) |
 
 A client certificate is a fifth mechanism but not an `AuthMode`: it is presented
 in the TLS handshake, configured through `Config.ClientCertificate` or

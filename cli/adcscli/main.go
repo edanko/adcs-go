@@ -269,7 +269,10 @@ var commandHelp = map[string]helpText{
   adcscli -cep-url https://ca.example.com/ADPolicyProvider_CEP_Kerberos/service.svc/CEP \
       -username 'EXAMPLE\svc-adcs' -password-stdin policies
 
-The CES URI column is the -ces-url to give enroll and query.`,
+The CES URI column is the -ces-url to give enroll and query: the highest-priority
+endpoint of the first authority that is not renewal-only. AUTH lists the
+authentication of every endpoint of that authority, in the same order, so
+"(renewal only)" marks an endpoint enroll and query must not use.`,
 	},
 	cmdNew: {
 		summary: "Submit a certificate signing request and write the issued certificate.",
@@ -815,8 +818,9 @@ Data goes to stdout or to -out as raw bytes; diagnostics go to stderr.
 Two SOAP endpoints complement web enrollment: policies talks to the MS-XCEP
 policy service named by -cep-url, and enroll and query talk to the MS-WSTEP
 enrollment service named by -ces-url; the CES URI column of policies lists the
--ces-url to use. Both are the service.svc endpoint, not a base URL, and both
-fall back to %s and %s when the flag is absent.
+-ces-url to use, and AUTH lists each endpoint of the authority in listing order.
+Both are the service.svc endpoint, not a base URL, and both fall back to %s and
+%s when the flag is absent.
 
 A SCEP/NDES endpoint is named by -scep-url (falling back to %s): scep-enroll
 sends the request, and scep-poll asks again for the certificate of a request the
@@ -2282,12 +2286,14 @@ func writePolicyRow(w io.Writer, row policyRow) {
 	)
 }
 
-// policyAuthenticationCell renders the authentication the policy's first
-// authority accepts, one name per URI, joined with ",".
+// policyAuthenticationCell renders the authentication of the policy's first
+// authority: one entry per endpoint, in the order the endpoints are listed,
+// joined with ",". An endpoint marked renewal-only carries a trailing
+// "(renewal only)" so the cell explains why policyCESURICell skipped it.
 //
 // A policy can publish several endpoints that accept different authentication;
 // joining them keeps that visible in one cell. A policy with no authority, or an
-// authority with no URI, renders "-".
+// authority with no endpoint, renders "-".
 func policyAuthenticationCell(authorities []adcs.CertificateAuthority) string {
 	authority, ok := firstAuthority(authorities)
 	if !ok {
@@ -2296,23 +2302,48 @@ func policyAuthenticationCell(authorities []adcs.CertificateAuthority) string {
 
 	names := make([]string, 0, len(authority.URIs))
 	for _, uri := range authority.URIs {
-		names = append(names, uri.ClientAuthentication.String())
+		name := uri.ClientAuthentication.String()
+		if uri.RenewalOnly {
+			name += " (renewal only)"
+		}
+		names = append(names, name)
 	}
 	return dashIfEmpty(strings.Join(names, ","))
 }
 
-// policyCESURICell renders the first enrollment endpoint of the policy's first
-// authority, which is the CES URL an enroll or query command needs.
+// policyCESURICell renders the enrollment endpoint an enroll or query command
+// should use: the highest-priority endpoint of the policy's first authority that
+// is not renewal-only.
 //
-// The first endpoint is the highest priority one. Reporting only it keeps the
-// listing one line per policy; the complete set stays available from the
-// library for a caller that wants it.
+// Priority orders endpoints, lower value first; the first endpoint in listing
+// order wins a tie. A renewal-only endpoint answers a new enrollment with a
+// refusal, so it is skipped here and left visible in the AUTH cell. Reporting
+// one URI keeps the listing one line per policy; the complete set stays
+// available from the library for a caller that wants it.
 func policyCESURICell(authorities []adcs.CertificateAuthority) string {
 	authority, ok := firstAuthority(authorities)
-	if !ok || len(authority.URIs) == 0 {
+	if !ok {
 		return "-"
 	}
-	return dashIfEmpty(authority.URIs[0].URL)
+
+	best := adcs.CertificateAuthorityURI{}
+	found := false
+
+	for _, uri := range authority.URIs {
+		if uri.RenewalOnly {
+			continue
+		}
+
+		if !found || uri.Priority < best.Priority {
+			best = uri
+			found = true
+		}
+	}
+
+	if !found {
+		return "-"
+	}
+	return dashIfEmpty(best.URL)
 }
 
 // firstAuthority returns the first authority of a policy, if it has one.

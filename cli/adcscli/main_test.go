@@ -1505,6 +1505,75 @@ func TestPolicyTable(t *testing.T) {
 		}
 	})
 
+	t.Run("renewal-only endpoint skipped", func(t *testing.T) {
+		t.Parallel()
+		row := newPolicyRow(adcs.EnrollmentPolicy{
+			Authorities: []adcs.CertificateAuthority{{
+				URIs: []adcs.CertificateAuthorityURI{
+					{
+						URL:                  "https://ca.example.com/ca-ca_CES_KeyBasedRenewal/service.svc/CES",
+						ClientAuthentication: adcs.ClientAuthenticationCertificate,
+						Priority:             1,
+						RenewalOnly:          true,
+					},
+					{
+						URL:                  firstURI,
+						ClientAuthentication: adcs.ClientAuthenticationKerberos,
+						Priority:             1,
+					},
+				},
+			}},
+		})
+		if row.auth != "Certificate (renewal only),Kerberos" {
+			t.Errorf("auth = %q, want the renewal-only endpoint marked", row.auth)
+		}
+		if row.cesURI != firstURI {
+			t.Errorf("cesURI = %q, want the enrollment endpoint %q", row.cesURI, firstURI)
+		}
+	})
+
+	t.Run("lowest priority enrollment endpoint wins", func(t *testing.T) {
+		t.Parallel()
+		row := newPolicyRow(adcs.EnrollmentPolicy{
+			Authorities: []adcs.CertificateAuthority{{
+				URIs: []adcs.CertificateAuthorityURI{
+					{
+						URL:                  secondURI,
+						ClientAuthentication: adcs.ClientAuthenticationUsernamePassword,
+						Priority:             2,
+					},
+					{
+						URL:                  firstURI,
+						ClientAuthentication: adcs.ClientAuthenticationKerberos,
+						Priority:             1,
+					},
+				},
+			}},
+		})
+		if row.cesURI != firstURI {
+			t.Errorf("cesURI = %q, want the higher-priority endpoint %q", row.cesURI, firstURI)
+		}
+	})
+
+	t.Run("only renewal-only endpoints", func(t *testing.T) {
+		t.Parallel()
+		row := newPolicyRow(adcs.EnrollmentPolicy{
+			Authorities: []adcs.CertificateAuthority{{
+				URIs: []adcs.CertificateAuthorityURI{{
+					URL:                  firstURI,
+					ClientAuthentication: adcs.ClientAuthenticationCertificate,
+					RenewalOnly:          true,
+				}},
+			}},
+		})
+		if row.auth != "Certificate (renewal only)" {
+			t.Errorf("auth = %q, want the renewal-only endpoint marked", row.auth)
+		}
+		if row.cesURI != "-" {
+			t.Errorf("cesURI = %q, want - when no endpoint accepts a new enrollment", row.cesURI)
+		}
+	})
+
 	t.Run("several authorities", func(t *testing.T) {
 		t.Parallel()
 		row := newPolicyRow(adcs.EnrollmentPolicy{
