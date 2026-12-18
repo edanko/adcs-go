@@ -488,10 +488,12 @@ Two server-side conditions decide whether a SCEP request is accepted:
   a CSR: NDES rejects it with "contained a security identifier (SID) certificate
   extension".
 
-A refusal comes back as `SCEPResponse.Status == StatusError` with a
-`FailReason`; an error is returned only when no usable CertRep was obtained. Do
-not put a challenge password in the repository or shell history; pass it through
-`ADCS_SCEP_CHALLENGE` for the test.
+A refusal is a `*DispositionError` wrapping `ErrRequestDenied`, with the
+CertRep's failInfo and failInfoText in its `Message` and the transaction id in
+its `TransactionID`, exactly as a refusal over the other protocols; any other
+error means no usable CertRep was obtained. Do not put a challenge password in
+the repository or shell history; pass it through `ADCS_SCEP_CHALLENGE` for the
+test.
 
 ## Troubleshooting authentication
 

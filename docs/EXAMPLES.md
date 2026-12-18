@@ -649,11 +649,15 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	client, err := adcs.NewPolicyClient(adcs.Config{
-		BaseURL:  os.Getenv("ADCS_CEP_URL"),
+	cfg := adcs.Config{
 		Username: os.Getenv("ADCS_USERNAME"),
 		Password: os.Getenv("ADCS_PASSWORD"),
-	})
+	}
+
+	policyCfg := cfg
+	policyCfg.BaseURL = os.Getenv("ADCS_CEP_URL")
+
+	client, err := adcs.NewPolicyClient(policyCfg)
 	if err != nil {
 		return fmt.Errorf("create policy client: %w", err)
 	}
@@ -685,8 +689,10 @@ func run() error {
 	for _, policy := range response.Policies {
 		ces := "none"
 
-		if url, ok := cesURI(policy.Authorities); ok {
-			ces = url
+		// SelectEndpoint returns the endpoint this client can use for a new
+		// enrollment, or ErrNoEndpoint when there is none.
+		if endpoint, err := policy.SelectEndpoint(cfg); err == nil {
+			ces = endpoint.URL
 		}
 
 		fmt.Printf("%-24s %-40s enroll=%-5t ces=%s\n",
@@ -700,29 +706,6 @@ func run() error {
 
 	return nil
 }
-
-// cesURI returns the highest-priority endpoint that accepts new enrollments.
-func cesURI(authorities []adcs.CertificateAuthority) (string, bool) {
-	var (
-		best  adcs.CertificateAuthorityURI
-		found bool
-	)
-
-	for _, authority := range authorities {
-		for _, uri := range authority.URIs {
-			if uri.RenewalOnly {
-				continue
-			}
-
-			if !found || uri.Priority < best.Priority {
-				best = uri
-				found = true
-			}
-		}
-	}
-
-	return best.URL, found
-}
 ```
 
 `PolicyResponse.Authorities` carries the CAs with their `Certificate` parsed, and
@@ -734,14 +717,21 @@ service reports when it has nothing newer than the `lastUpdate` it was given;
 ## Pick the CES endpoint for a template
 
 The CES URL is deployment-specific, so the policy service is the only supported
-source of it. A policy names one or more authorities, each with one URI per
-configured endpoint, and the fields on `CertificateAuthorityURI` decide which one
-a caller can use:
+source of it. `FindPolicy` resolves a template short name, and `SelectEndpoint`
+turns that policy into the endpoint a client can use, so the rules do not have to
+be reimplemented in every program. The fields it considers on
+`CertificateAuthorityURI` are:
 
-- `Priority` orders them: lower is better.
-- `RenewalOnly` excludes an endpoint from a new enrollment.
+- `Priority` orders them: lower is better, and listing order breaks a tie.
+- `RenewalOnly` excludes an endpoint from a new enrollment; for a renewal,
+  `SelectRenewalEndpoint` prefers the renewal-only endpoint.
 - `ClientAuthentication` is a **bitmask** of the authentication the endpoint
-  accepts, so one URI can accept more than one mode.
+  accepts, so one URI can accept more than one mode. The selector matches it
+  against what the configuration presents: a transport mode (`AuthAuto`,
+  `AuthBasic`, `AuthNTLM`, `AuthDigest`) reaches `Anonymous`, and `Kerberos`
+  when the configuration carries credentials; `AuthKerberos` needs `Kerberos`;
+  `AuthUsernamePassword` needs `UsernamePassword`; and `Config.ClientCertificate`
+  or a certificate in `Config.TLSConfig` reaches `Certificate`.
 
 ```go
 package main
@@ -767,11 +757,17 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	policyClient, err := adcs.NewPolicyClient(adcs.Config{
-		BaseURL:  os.Getenv("ADCS_CEP_URL"),
+	// The configuration that will enroll: SelectEndpoint matches the endpoint's
+	// authentication against what this client can present.
+	cfg := adcs.Config{
 		Username: os.Getenv("ADCS_USERNAME"),
 		Password: os.Getenv("ADCS_PASSWORD"),
-	})
+	}
+
+	policyCfg := cfg
+	policyCfg.BaseURL = os.Getenv("ADCS_CEP_URL")
+
+	policyClient, err := adcs.NewPolicyClient(policyCfg)
 	if err != nil {
 		return fmt.Errorf("create policy client: %w", err)
 	}
@@ -781,70 +777,31 @@ func run() error {
 		return fmt.Errorf("get enrollment policies: %w", err)
 	}
 
-	policy, err := findPolicy(response, "WebServer")
-	if err != nil {
-		return err
-	}
-
-	if !policy.Enroll {
-		return fmt.Errorf("the account may not enroll against %q", policy.Name)
+	policy, ok := response.FindPolicy("WebServer")
+	if !ok {
+		return errors.New("the policy service does not publish a template named WebServer")
 	}
 
 	// The client negotiates NTLM, which a transport-Kerberos IIS endpoint
-	// accepts; use ClientAuthenticationAnonymous when no credentials are set.
-	endpoint, err := cesEndpoint(policy, adcs.ClientAuthenticationKerberos)
+	// accepts; with no credentials, SelectEndpoint would choose an anonymous
+	// endpoint instead.
+	endpoint, err := policy.SelectEndpoint(cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("select the CES endpoint: %w", err)
 	}
 
-	fmt.Printf("%s is issued by %s\n", policy.Name, endpoint)
+	fmt.Printf("%s is issued by %s (%s)\n", policy.Name, endpoint.URL, endpoint.ClientAuthentication)
 
 	return nil
 }
-
-// findPolicy resolves a template short name against a policy response.
-func findPolicy(response *adcs.PolicyResponse, name string) (adcs.EnrollmentPolicy, error) {
-	for _, policy := range response.Policies {
-		if policy.Name == name {
-			return policy, nil
-		}
-	}
-
-	return adcs.EnrollmentPolicy{}, errors.New("the policy service does not publish a template named " + name)
-}
-
-// cesEndpoint returns the highest-priority endpoint of the policy's authorities
-// that is not renewal-only and accepts the wanted authentication.
-func cesEndpoint(policy adcs.EnrollmentPolicy, wanted adcs.ClientAuthentication) (string, error) {
-	var (
-		best  adcs.CertificateAuthorityURI
-		found bool
-	)
-
-	for _, authority := range policy.Authorities {
-		if !authority.EnrollPermission {
-			continue
-		}
-
-		for _, uri := range authority.URIs {
-			if uri.RenewalOnly || uri.ClientAuthentication&wanted == 0 {
-				continue
-			}
-
-			if !found || uri.Priority < best.Priority {
-				best = uri
-				found = true
-			}
-		}
-	}
-
-	if !found {
-		return "", fmt.Errorf("no endpoint of %q accepts %s", policy.Name, wanted)
-	}
-
-	return best.URL, nil
-}
 ```
+
+`SelectEndpoint` skips authorities that do not grant `EnrollPermission`, skips
+renewal-only endpoints, and returns `ErrNoEndpoint` when the policy's `Enroll` is
+false or nothing matches the client's authentication. For a key-based renewal,
+`SelectRenewalEndpoint` takes the same arguments; it allows the renewal-only
+endpoints, prefers them over ordinary ones, and falls back to an ordinary
+endpoint when the client's authentication matches none of the renewal-only ones.
 
 Do not derive a CES URL from the CA host name. A deployment reached at an IP
 address in one network may publish an endpoint on a DNS name that only resolves
@@ -1098,48 +1055,20 @@ func run() error {
 		return fmt.Errorf("get enrollment policies: %w", err)
 	}
 
-	// Resolve the template and the endpoint that issues it. The lookup is
-	// inline here so that the program needs no other file; the previous recipe
-	// factors the same logic into helpers.
-	var policy adcs.EnrollmentPolicy
-
-	for _, candidate := range response.Policies {
-		if candidate.Name == "WebServer" {
-			policy = candidate
-		}
-	}
-
-	if policy.Name == "" {
+	policy, ok := response.FindPolicy("WebServer")
+	if !ok {
 		return errors.New(`the policy service does not publish a template named "WebServer"`)
 	}
 
-	var (
-		best     adcs.CertificateAuthorityURI
-		endpoint string
-		found    bool
-	)
-
-	for _, authority := range policy.Authorities {
-		for _, uri := range authority.URIs {
-			if uri.RenewalOnly || uri.ClientAuthentication&adcs.ClientAuthenticationKerberos == 0 {
-				continue
-			}
-
-			if !found || uri.Priority < best.Priority {
-				best = uri
-				found = true
-			}
-		}
+	// The same configuration selects the endpoint that accepts its
+	// authentication (NTLM against the transport-Kerberos endpoint here).
+	endpoint, err := policy.SelectEndpoint(base)
+	if err != nil {
+		return fmt.Errorf("select the CES endpoint: %w", err)
 	}
-
-	if !found {
-		return errors.New("no endpoint of the policy accepts transport Kerberos")
-	}
-
-	endpoint = best.URL
 
 	enrollmentConfig := base
-	enrollmentConfig.BaseURL = endpoint
+	enrollmentConfig.BaseURL = endpoint.URL
 
 	enrollmentClient, err := adcs.NewEnrollmentClient(enrollmentConfig)
 	if err != nil {
@@ -1184,7 +1113,8 @@ constructors is how a caller makes them share one transport instead.
 
 A renewal-only CES rejects a PKCS#10 request: key-based renewal must carry a
 PKCS#7 document signed with the key of the certificate being renewed.
-`EnrollmentClient.Renew` builds it. The key never leaves the process.
+`Renewal.CSR` builds the request from the certificate being replaced and
+`EnrollmentClient.Renew` wraps and sends it. The key never leaves the process.
 
 ```go
 package main
@@ -1224,9 +1154,13 @@ func run() error {
 		return fmt.Errorf("the private key of device.pem cannot sign")
 	}
 
-	csr, err := os.ReadFile("device.csr")
+	// The renewal names the certificate and carries its key; CSR builds the
+	// request, with the certificate's subject and requestable extensions.
+	renewal := adcs.Renewal{Certificate: certificate, PrivateKey: signer}
+
+	csr, err := renewal.CSR()
 	if err != nil {
-		return fmt.Errorf("read the new CSR: %w", err)
+		return fmt.Errorf("build the renewal request: %w", err)
 	}
 
 	client, err := adcs.NewEnrollmentClient(adcs.Config{
@@ -1240,10 +1174,7 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	response, err := client.Renew(ctx, csr, "WebServer", adcs.Renewal{
-		Certificate: certificate,
-		PrivateKey:  signer,
-	})
+	response, err := client.Renew(ctx, csr, "WebServer", renewal)
 	if err != nil {
 		return fmt.Errorf("renew certificate: %w", err)
 	}
@@ -1599,5 +1530,6 @@ adcscli -scep-url https://ca.example.com/certsrv/mscep/mscep.dll \
         -requestor-cert requestor.pem -requestor-key device.key -out device.pem
 ```
 
-A SCEP refusal carries the authority's `failInfo` rather than a disposition
-message; the CLI prints it on stderr and exits 3.
+A SCEP refusal is a `*DispositionError` like a denial over the other protocols,
+with the authority's `failInfo` as its `Message`; the CLI prints it on stderr and
+exits 3.

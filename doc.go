@@ -23,9 +23,11 @@
 //     ([SCEPClient.Poll]).
 //
 // The policy service is how a client discovers the enrollment service endpoint
-// to use, so a complete flow is usually [PolicyClient.GetPolicies] followed by
-// [EnrollmentClient.SubmitRequest]. Web enrollment needs neither: its URL is
-// the one the certificate authority publishes.
+// to use: [PolicyResponse.FindPolicy] picks a template and
+// [EnrollmentPolicy.SelectEndpoint] chooses the endpoint that accepts the
+// client's authentication, and that endpoint's URL is what [NewEnrollmentClient]
+// takes. Web enrollment needs neither: its URL is the one the certificate
+// authority publishes.
 //
 // # Common behaviour
 //
@@ -53,16 +55,21 @@
 //
 //	import (
 //		"context"
+//		"errors"
 //
 //		"github.com/edanko/adcs-go"
 //	)
 //
 //	func enroll(policyURL, password string, csr []byte) (*adcs.EnrollmentResponse, error) {
-//		policy, err := adcs.NewPolicyClient(adcs.Config{
-//			BaseURL:  policyURL,
+//		cfg := adcs.Config{
 //			Username: `EXAMPLE\svc-adcs`,
 //			Password: password,
-//		})
+//		}
+//
+//		policyCfg := cfg
+//		policyCfg.BaseURL = policyURL
+//
+//		policy, err := adcs.NewPolicyClient(policyCfg)
 //		if err != nil {
 //			return nil, err
 //		}
@@ -74,18 +81,26 @@
 //			return nil, err
 //		}
 //
-//		// Every policy carries the enrollment service endpoints that issue it.
-//		uri := policies.Policies[0].Authorities[0].URIs[0].URL
+//		webServer, ok := policies.FindPolicy("WebServer")
+//		if !ok {
+//			return nil, errors.New("the policy service does not publish WebServer")
+//		}
 //
-//		enrollment, err := adcs.NewEnrollmentClient(adcs.Config{
-//			BaseURL:  uri,
-//			Username: `EXAMPLE\svc-adcs`,
-//			Password: password,
-//		})
+//		// Choose the endpoint that accepts a new enrollment with this client's
+//		// authentication.
+//		endpoint, err := webServer.SelectEndpoint(cfg)
 //		if err != nil {
 //			return nil, err
 //		}
 //
-//		return enrollment.SubmitRequest(ctx, csr, policies.Policies[0].Name)
+//		enrollmentCfg := cfg
+//		enrollmentCfg.BaseURL = endpoint.URL
+//
+//		enrollment, err := adcs.NewEnrollmentClient(enrollmentCfg)
+//		if err != nil {
+//			return nil, err
+//		}
+//
+//		return enrollment.SubmitRequest(ctx, csr, webServer.Name)
 //	}
 package adcs
